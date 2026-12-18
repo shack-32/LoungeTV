@@ -22,6 +22,25 @@ function appCollectionCards(srv, collectionID, limit) {
   return srv.st.query(q, ...args).map(cardFromRow);
 }
 
+function lastLiveKey(profileId) {
+  return `last_live_media_${profileId}`;
+}
+
+function recordLastLive(srv, profileId, mediaID) {
+  if (profileId && mediaID) srv.st.setMeta(lastLiveKey(profileId), String(mediaID));
+}
+
+function getLastLive(srv, profileId) {
+  const mediaID = parseInt(srv.st.getMeta(lastLiveKey(profileId)) || '0', 10) || 0;
+  if (!mediaID) return { mediaId: 0, collectionId: 0 };
+  const row = srv.st.queryOne(`
+    SELECT e.collection_id
+    FROM collection_entries e JOIN collections c ON c.id=e.collection_id
+    WHERE e.media_id=? AND c.kind='live'
+    ORDER BY c.position, c.id, e.position LIMIT 1`, mediaID);
+  return { mediaId: mediaID, collectionId: row ? Number(row.collection_id) : 0 };
+}
+
 function episodeLabel(key) {
   if (!key) return '';
   const parts = String(key).split(':');
@@ -46,6 +65,7 @@ export function registerAppRoutes(srv) {
     }));
     const prof = srv.st.queryOne(`SELECT name FROM profiles WHERE id=?`, d.profileId);
     const defStart = getDefaultStart(srv);
+    const lastLive = getLastLive(srv, d.profileId);
     writeJSON(ctx.res, 200, {
       version: srv.st.catalogVersion(),
       server_time: nowISO(),
@@ -54,6 +74,8 @@ export function registerAppRoutes(srv) {
       collections,
       default_start_media_id: defStart.mediaId,
       default_start_collection_id: defStart.collectionId,
+      last_live_media_id: lastLive.mediaId,
+      last_live_collection_id: lastLive.collectionId,
     });
   });
 
@@ -193,6 +215,7 @@ export function registerAppRoutes(srv) {
     if (label) display += ` · ${label}`;
     srv.st.exec(`UPDATE devices SET last_seen_at=?, playing_media_id=?, playing_title=?, playing_kind=?, playing_episode=?, playing_at=? WHERE id=?`,
       now, mediaID, display, row.kind, String(req.episode_key || ''), now, d.id);
+    if (row.kind === 'live') recordLastLive(srv, d.profileId, mediaID);
     writeJSON(ctx.res, 200, { ok: true });
   });
 
@@ -235,6 +258,7 @@ export function registerAppRoutes(srv) {
     for (let i = attempt; i < cands.length; i++) {
       try {
         const info = await resolveProviderStream(srv, cands[i], signal);
+        if (row.kind === 'live' && ctx.device) recordLastLive(srv, ctx.device.profileId, mediaID);
         return writeJSON(ctx.res, 200, {
           url: info.stream.url,
           headers: info.stream.headers || {},

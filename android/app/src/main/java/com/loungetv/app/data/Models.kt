@@ -30,6 +30,8 @@ data class Manifest(
     val collections: List<CollectionSummary>,
     val defaultStartMediaId: Long = 0,
     val defaultStartCollectionId: Long = 0,
+    val lastLiveMediaId: Long = 0,
+    val lastLiveCollectionId: Long = 0,
 )
 
 data class ContinueItem(
@@ -134,6 +136,8 @@ fun parseManifest(raw: String): Manifest {
         collections = cols.sortedBy { it.position },
         defaultStartMediaId = o.optLong("default_start_media_id", 0),
         defaultStartCollectionId = o.optLong("default_start_collection_id", 0),
+        lastLiveMediaId = o.optLong("last_live_media_id", 0),
+        lastLiveCollectionId = o.optLong("last_live_collection_id", 0),
     )
 }
 

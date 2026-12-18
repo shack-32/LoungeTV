@@ -97,3 +97,10 @@ Not re-verified in this pass: real Xtream/MAG accounts over the network (mock-se
 - Zap banner: now shows channel logo (or initial), title, "Channel n of total" and LIVE for 8 seconds, restarting on each zap. The OK HUD subtitle already showed the same position text.
 - Verified: settings GET/PUT and manifest fields on a test instance (default media 1 / collection 3 returned correctly; a shorthand-property bug found and fixed in getDefaultStart). APK rebuilt (versionCode 2 / 0.2.0) and installed to the Mi TV over ADB without launching, per request (pidof empty afterwards). Phone install from the previous request unchanged (already paired, server http://192.168.3.113:8080).
 - Auto-start and banner visuals were not re-screenshotted on the TV in this pass because the app was deliberately not launched after install; code path is the same playLive/zap machinery verified earlier.
+
+## Last-live resume for Granny (2026-12-18, later still)
+
+- Backend records the last live channel per profile (`last_live_media_<profileId>` meta) on successful `/api/app/play` resolution and on playing heartbeats, and sends `last_live_media_id` + `last_live_collection_id` in the manifest.
+- Android v0.2.1 Granny auto-start precedence: last streamed live channel -> admin default start channel -> channel 1 of first live shelf. Each candidate resolves its full shelf as the zap queue (fresh fetch, cache, then manifest preview fallback). Me profile unchanged (opens Home).
+- Verified on test instance: manifest last_live was 0, after play+heartbeat for media 1 it reported last_live=1, collection=3. Main local server restarted in terminal with the new code.
+- APK v0.2.1 (versionCode 3) installed to the Mi TV over ADB without launching (pidof empty afterwards), per request. The VPS endpoint tv.meditation-studio.com needs this commit deployed to record/resume last-live there too.

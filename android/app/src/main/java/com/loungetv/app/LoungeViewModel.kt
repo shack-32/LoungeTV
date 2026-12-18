@@ -342,43 +342,63 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Granny profile only: once per app launch, start the admin-chosen default
-     * live channel with its shelf as the zap queue (Up/Down moves through it).
-     * The Me profile is untouched. Runs after the first successful catalog
-     * refresh; hourly/manual refreshes never re-trigger it.
+     * Granny profile only: once per app launch, open live TV directly.
+     * Precedence: the last live channel this profile streamed, then the
+     * admin-chosen start channel, then channel 1 of the first live shelf.
+     * The chosen channel's shelf becomes the zap queue (Up/Down moves through
+     * it). The Me profile is untouched. Runs after the first successful
+     * catalog refresh; hourly/manual refreshes never re-trigger it.
      */
     private fun maybeAutoStartDefaultChannel() {
         if (autoStartAttempted) return
         val m = manifest ?: return
         if (!m.profile.name.equals("Granny", ignoreCase = true)) return
-        if (m.defaultStartMediaId <= 0) return
         if (player != null) return
         autoStartAttempted = true
-        val targetId = m.defaultStartMediaId
-        val collId = m.defaultStartCollectionId
         viewModelScope.launch {
-            var queue: List<MediaCard> = emptyList()
-            if (collId > 0) {
-                try {
-                    val raw = api().getRaw("/api/app/collections/$collId")
-                    cacheWrite("collection_$collId.json", raw)
-                    queue = parseCollectionDetail(raw).items
-                } catch (e: Exception) {
-                    if (e is ApiException && e.status == 401) { signOut("This device was signed out. Pair it again."); return@launch }
-                    val cached = cacheRead("collection_$collId.json")
-                    if (cached != null) {
-                        try { queue = parseCollectionDetail(cached).items } catch (_: Exception) { }
-                    }
+            if (tryStartLive(m.lastLiveMediaId, m.lastLiveCollectionId)) return@launch
+            if (tryStartLive(m.defaultStartMediaId, m.defaultStartCollectionId)) return@launch
+            val firstLive = m.collections.firstOrNull { it.kind == "live" }
+            if (firstLive != null && player == null) {
+                val (queue, _) = resolveLiveQueue(firstLive.id, 0)
+                if (queue.isNotEmpty() && player == null) playLive(queue, 0)
+            }
+        }
+    }
+
+    private suspend fun tryStartLive(targetId: Long, collId: Long): Boolean {
+        if (targetId <= 0) return false
+        val (queue, idx) = resolveLiveQueue(collId, targetId)
+        if (idx < 0 || player != null) return false
+        playLive(queue, idx)
+        return true
+    }
+
+    private suspend fun resolveLiveQueue(collId: Long, targetId: Long): Pair<List<MediaCard>, Int> {
+        var queue: List<MediaCard> = emptyList()
+        if (collId > 0) {
+            try {
+                val raw = api().getRaw("/api/app/collections/$collId")
+                cacheWrite("collection_$collId.json", raw)
+                queue = parseCollectionDetail(raw).items
+            } catch (e: Exception) {
+                if (e is ApiException && e.status == 401) {
+                    signOut("This device was signed out. Pair it again.")
+                    return emptyList<MediaCard>() to -1
+                }
+                val cached = cacheRead("collection_$collId.json")
+                if (cached != null) {
+                    try { queue = parseCollectionDetail(cached).items } catch (_: Exception) { }
                 }
             }
-            if (queue.isEmpty()) {
-                val summary = m.collections.firstOrNull { it.id == collId }
-                    ?: m.collections.firstOrNull { s -> s.preview.any { it.id == targetId } }
-                queue = summary?.preview ?: emptyList()
-            }
-            val idx = queue.indexOfFirst { it.id == targetId }
-            if (idx >= 0 && player == null) playLive(queue, idx)
         }
+        if (queue.isEmpty()) {
+            val current = manifest
+            val summary = current?.collections?.firstOrNull { it.id == collId }
+                ?: current?.collections?.firstOrNull { s -> s.preview.any { it.id == targetId } }
+            queue = summary?.preview ?: emptyList()
+        }
+        return queue to queue.indexOfFirst { it.id == targetId }
     }
 
     fun retryInitialLoad() {
