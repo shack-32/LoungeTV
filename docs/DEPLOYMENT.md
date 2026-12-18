@@ -13,7 +13,7 @@ Do these only after local testing with real providers. The exact reverse-proxy s
 
 - A domain or subdomain you control, DNS pointing at the VPS. Example: `tv.example.com`.
 - SSH access with sudo. The service runs as its own user.
-- Go 1.24+ locally (or build via `scripts/build-backend.ps1`, which writes `dist/linux/lounge-server`).
+- Node.js 22+ on the VPS (for built-in `node:sqlite`) and locally to package via `scripts/build-backend.ps1` (writes `dist/node-server`).
 - A unique admin password (≥ 8 characters) for the new instance. Do not reuse an existing password from other services on the box.
 - Port 80/443 already reachable on the VPS. Do not open port 18080 publicly.
 
@@ -29,31 +29,37 @@ ls /etc/caddy 2>/dev/null
 
 Record what already exists before touching anything. Do not reload a proxy until its own config test passes.
 
-## 2. Server binary and state directory
+## 2. Node server files and state directory
 
-Build on the PC (or on the VPS with Go installed):
+The server is plain Node.js (>= 22, for the built-in `node:sqlite`). There is no compile step: copy the `backend/` folder, run `npm ci` (installs the single pure-JS dependency `bcryptjs`), and start `node server.js`.
+
+Package it on the PC (creates `dist/node-server/` with `node_modules` already installed), or copy `backend/` directly:
 
 ```powershell
 .\scripts\build-backend.ps1
-# Linux artifact: dist\linux\lounge-server
+# Package: dist\node-server\  (server.js, tester.js, src/, package.json, node_modules/)
 ```
 
 ```bash
-scp dist/linux/lounge-server deploy@SERVER:/tmp/lounge-server
+tar -czf lounge-tv-node.tgz -C dist/node-server .
+scp lounge-tv-node.tgz deploy@SERVER:/tmp/
 ssh deploy@SERVER
 sudo useradd --system --home-dir /var/lib/lounge-tv --shell /usr/sbin/nologin lounge
 sudo install -d -o lounge -g lounge -m 750 /var/lib/lounge-tv
 sudo install -d -o root -g root -m 755 /opt/lounge-tv
-sudo install -o root -g root -m 755 /tmp/lounge-server /opt/lounge-tv/lounge-server
-sudo rm /tmp/lounge-server
+sudo tar -xzf /tmp/lounge-tv-node.tgz -C /opt/lounge-tv
+sudo rm /tmp/lounge-tv-node.tgz
+# If you copied backend/ without node_modules instead: cd /opt/lounge-tv && npm ci --omit=dev
+which node && node --version   # must be >= 22 for node:sqlite
 ```
 
-Environment file (not readable by other users):
+Environment file (not readable by other users). `LOUNGE_PUBLIC_URL` is what the admin panel shows as the **Remote URL**; set it to your public `https://` origin:
 
 ```bash
 sudo tee /etc/lounge-tv.env >/dev/null <<'EOF'
 LOUNGE_ADDR=127.0.0.1:18080
 LOUNGE_DB=/var/lib/lounge-tv/lounge.db
+LOUNGE_PUBLIC_URL=https://tv.example.com
 LOUNGE_ADMIN_PASSWORD=replace-with-a-long-unique-password
 EOF
 sudo chown root:root /etc/lounge-tv.env
@@ -78,7 +84,8 @@ Type=simple
 User=lounge
 Group=lounge
 EnvironmentFile=/etc/lounge-tv.env
-ExecStart=/opt/lounge-tv/lounge-server
+WorkingDirectory=/opt/lounge-tv
+ExecStart=/usr/bin/node /opt/lounge-tv/server.js
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
@@ -193,7 +200,8 @@ For a public release later, configure your own release keystore in `android/app/
 On the Windows PC (same network as the TV):
 
 ```powershell
-.\dist\windows\lounge-tester.exe --server https://tv.example.com --token <TESTER_TOKEN>
+cd backend
+node tester.js --server https://tv.example.com --token <TESTER_TOKEN>
 ```
 
 Create the token in admin → **Tests** → **Add tester**. Keep the window open while you want tests available; closing it is safe, queued jobs wait. The tester resolves streams through `https://tv.example.com` and probes the returned direct URLs from your network — no video traverses the VPS.
@@ -226,12 +234,13 @@ Upgrade flow:
 
 ```bash
 sudo systemctl stop lounge-tv
-sudo install -o root -g root -m 755 /tmp/lounge-server-new /opt/lounge-tv/lounge-server
+sudo tar -xzf /tmp/lounge-tv-node-new.tgz -C /opt/lounge-tv   # new server.js/src/package.json
+cd /opt/lounge-tv && sudo npm ci --omit=dev                  # refresh dependencies if package.json changed
 sudo systemctl start lounge-tv
 curl -s http://127.0.0.1:18080/healthz
 ```
 
-Schema migrations are additive (`CREATE TABLE IF NOT EXISTS`). Back up first; rollback is restoring the previous binary (and DB backup if a future migration changes one).
+Schema migrations are additive (`CREATE TABLE IF NOT EXISTS`). Back up first; rollback is restoring the previous `server.js`/`src` folder (and DB backup if a future migration changes one).
 
 ## 9. Rollback / cleanup (removes only Lounge TV)
 

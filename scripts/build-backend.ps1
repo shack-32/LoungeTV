@@ -1,34 +1,45 @@
-param(
-    [string]$Go = "go"
-)
+param()
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root "backend"
-$dist = Join-Path $root "dist"
+$outDir = Join-Path $root "dist\node-server"
 
-New-Item -ItemType Directory -Force -Path (Join-Path $dist "windows"), (Join-Path $dist "linux") | Out-Null
-
+Write-Host "Syntax-checking Node backend..."
+$files = @(
+    "server.js", "tester.js",
+    "src\store.js", "src\util.js", "src\server.js",
+    "src\routes\auth.js", "src\routes\providers.js", "src\routes\imports.js",
+    "src\routes\library.js", "src\routes\curation.js", "src\routes\devices.js",
+    "src\routes\appApi.js", "src\routes\tests.js", "src\routes\resolve.js", "src\routes\artwork.js",
+    "src\connectors\types.js", "src\connectors\m3u.js", "src\connectors\xtream.js",
+    "src\connectors\stalker.js", "src\connectors\artwork.js", "src\connectors\index.js",
+    "src\tester\probe.js"
+)
 Push-Location $backend
 try {
-    Write-Host "Running Go tests..."
-    & $Go test ./...
-    if ($LASTEXITCODE -ne 0) { throw "go test failed" }
+    foreach ($f in $files) {
+        & node --check $f
+        if ($LASTEXITCODE -ne 0) { throw "syntax check failed: $f" }
+    }
 
-    Write-Host "Building Windows server and tester..."
-    & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $dist "windows\lounge-server.exe") ./cmd/server
-    if ($LASTEXITCODE -ne 0) { throw "server build failed" }
-    & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $dist "windows\lounge-tester.exe") ./cmd/tester
-    if ($LASTEXITCODE -ne 0) { throw "tester build failed" }
+    if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    Copy-Item "server.js", "tester.js", "package.json", "package-lock.json" $outDir
+    Copy-Item "src" (Join-Path $outDir "src") -Recurse
 
-    Write-Host "Building Linux amd64 server..."
-    $env:GOOS = "linux"; $env:GOARCH = "amd64"; $env:CGO_ENABLED = "0"
-    & $Go build -trimpath -ldflags "-s -w" -o (Join-Path $dist "linux\lounge-server") ./cmd/server
-    if ($LASTEXITCODE -ne 0) { throw "linux server build failed" }
-    Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue
+    Write-Host "Installing production dependencies into $outDir ..."
+    Push-Location $outDir
+    try {
+        & npm install --omit=dev --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+    } finally {
+        Pop-Location
+    }
 } finally {
     Pop-Location
 }
 
-Write-Host "Artifacts written to $dist"
-Get-ChildItem -Recurse $dist -File | Select-Object FullName, Length
+Write-Host "Node server package written to $outDir"
+Write-Host "Run it with: node server.js --addr 127.0.0.1:18080  (from that folder, or anywhere with LOUNGE_DB set)"
+Get-ChildItem $outDir | Select-Object Name, Length

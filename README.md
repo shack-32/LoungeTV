@@ -1,6 +1,6 @@
 # Lounge TV
 
-A small, self-hosted family TV setup: one Android app for the living-room TV and phone, a lightweight Go control plane for your VPS, and a Windows stream tester. You curate the shelves; video always goes straight from your provider to the device.
+A small, self-hosted family TV setup: one Android app for the living-room TV and phone, a lightweight Node.js control plane for your VPS, and a Windows stream tester. You curate the shelves; video always goes straight from your provider to the device.
 
 Status: **local MVP built and tested**. Remote VPS deployment and real Mi Box validation are the next steps; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/VERIFICATION.md](docs/VERIFICATION.md). The current provider catalog storage is intentionally temporary and much heavier than the target VPS shape; see [docs/THIN-SERVER.md](docs/THIN-SERVER.md).
 
@@ -10,7 +10,7 @@ Status: **local MVP built and tested**. Remote VPS deployment and real Mi Box va
 
 | Path | What it is |
 | --- | --- |
-| `backend/` | Go control plane: SQLite, provider connectors, admin API + embedded admin SPA, device API, tester job queue, Windows tester (`cmd/tester`), local fixture media server (`cmd/devmedia`). |
+| `backend/` | Node.js control plane (Node >= 22): SQLite (`node:sqlite`), provider connectors, admin API + admin SPA in `src/static`, device API, tester job queue. Entry point `server.js`; Windows tester CLI `tester.js`. One dependency (`bcryptjs`, pure JS) — `npm install` or `npm ci` on the VPS. |
 | `android/` | One Kotlin/Compose APK for Android TV and Android phones. ExoPlayer/Media3 + HLS support, Coil images, pairing, cached catalog. |
 | `fixtures/` | Local M3U playlist and generated HLS/MP4 media for smoke tests. |
 | `scripts/` | Headless admin smoke test, asset generation, Windows build scripts. |
@@ -23,7 +23,7 @@ Status: **local MVP built and tested**. Remote VPS deployment and real Mi Box va
 M3U / Xtream / MAG portals
             │  import (background, no video proxied)
             ▼
-   Go backend + SQLite  ──────────────►  Admin SPA (phone + desktop)
+   Node backend + SQLite  ──────────────►  Admin SPA (phone + desktop)
    • provider catalog                      • providers, import, refresh
    • curated shelves + backup sources      • library, bulk add, collections
    • versioned app catalog                 • pending device approvals
@@ -50,27 +50,29 @@ M3U / Xtream / MAG portals
 
 ## Local quick start (Windows)
 
-Requirements: Go 1.24+ (the workspace used 1.27.5), JDK 17, Android SDK with platform 36 + build-tools 36, `ffmpeg` and `ffprobe` on `PATH`. No Node build step is required for the admin UI.
+Requirements: Node.js 22+, JDK 17, Android SDK with platform 36 + build-tools 36, `ffmpeg` and `ffprobe` on `PATH` (tester PC only). The server needs no build step: `npm ci` installs the single pure-JS dependency, then `node server.js` runs it. This is a port of the earlier Go backend (still in git history); the SQLite schema and token hashes are unchanged, so an existing `lounge.db` and already-paired devices keep working.
 
 ### 1. Run the backend locally
 
 ```powershell
 cd backend
+npm install
 $env:LOUNGE_ADMIN_PASSWORD = "local-test-pass-123"
 $env:LOUNGE_DB = ".data\lounge.db"
-go run ./cmd/server -addr 127.0.0.1:8080
+node server.js --addr 127.0.0.1:8080
 ```
 
-Open <http://127.0.0.1:8080/admin>. If no `LOUNGE_ADMIN_PASSWORD` is set on first run, the admin page asks you to create the admin password instead. Data lives in one SQLite file (`.data/lounge.db`); WAL mode is enabled.
+Open <http://127.0.0.1:8080/admin>. If no `LOUNGE_ADMIN_PASSWORD` is set on first run, the admin page asks you to create the admin password instead. Data lives in one SQLite file (`.data/lounge.db`); WAL mode is enabled. The **Overview** shows the server's **Remote URL** (the public address used to reach the panel, or `LOUNGE_PUBLIC_URL` on the VPS) and **Network URL** (LAN address) with Open/Copy buttons — use those on the TV, phone and tester PC. On the VPS, set `LOUNGE_PUBLIC_URL=https://tv.example.com` so the remote URL always shows your domain.
 
 ### 2. Try the local fixture (optional)
 
-In a second terminal:
+Serve the fixture media with any static file server, e.g. Node:
 
 ```powershell
-cd backend
-go run ./cmd/devmedia -addr 127.0.0.1:8090 -dir ../fixtures/media
+node -e "import('node:http').then(async ({createServer}) => { const {readFile} = await import('node:fs/promises'); const {join} = await import('node:path'); createServer(async (req,res) => { try { const p = join('..','fixtures','media',req.url.split('?')[0]); const d = await readFile(p); res.writeHead(200); res.end(d); } catch { res.writeHead(404); res.end(); } }).listen(8090, '127.0.0.1'); });"
 ```
+
+Or with Python: `python -m http.server 8090 --bind 127.0.0.1 --directory ..\fixtures\media`.
 
 Then in admin → **Providers** → **Add provider**:
 
@@ -86,7 +88,7 @@ In admin → **Tests** → **Add tester**, name it, and copy the command shown. 
 
 ```powershell
 cd backend
-go run ./cmd/tester --server http://127.0.0.1:8080 --token <TESTER_TOKEN>
+node tester.js --server http://127.0.0.1:8080 --token <TESTER_TOKEN>
 ```
 
 For a single job then exit: add `--once`. The tester prints each source's result and posts it back. Add `--concurrency 2` (default) or change it if your provider limits connections.
@@ -144,8 +146,9 @@ Tester (Bearer tester token): `POST /api/tester/heartbeat`, `/claim`, `/jobs/{id
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `LOUNGE_ADDR` | `:8080` | Listen address (`-addr` overrides). |
-| `LOUNGE_DB` | `lounge.db` | SQLite path (`-db` overrides). |
+| `LOUNGE_ADDR` | `:8080` | Listen address (`--addr` overrides; `--port` also accepted). |
+| `LOUNGE_DB` | `lounge.db` | SQLite path (`--db` overrides). |
+| `LOUNGE_PUBLIC_URL` | unset | Public origin shown as the Remote URL in the admin panel, e.g. `https://tv.example.com`. |
 | `LOUNGE_ADMIN_PASSWORD` | unset | Seeds the single admin account on first boot if no admin exists (min 8 chars). Not needed after first boot. |
 
 Provider credentials live in SQLite. MAG links are resolved server-side by handshake + `create_link`; the app only receives the temporary direct URL and any required headers. Testers and devices use separate hashed tokens; devices can be revoked in admin.
@@ -154,8 +157,8 @@ Provider credentials live in SQLite. MAG links are resolved server-side by hands
 
 ```powershell
 cd backend
-go test ./...
-go vet ./...
+..\scripts\build-backend.ps1   # syntax-checks and packages dist\node-server (with node_modules installed)
+node --check server.js
 
 cd ..\android
 .\gradlew.bat :app:assembleDebug

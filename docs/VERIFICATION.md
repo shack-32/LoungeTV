@@ -75,3 +75,16 @@ Admin screenshots from the headless Edge smoke pass: `admin-overview.png`, `admi
 - Session expiry UX on the TV (401 sign-out path compiled, not exercised on hardware).
 - Very large catalogs (thousands of series): Xtream/MAG episode fetch is lazy per series when first added; bulk-adding hundreds of series may take a while and was only exercised with one fixture series.
 - Release signing (debug APK is suitable for household sideload; configure your keystore before wider distribution).
+
+## Node port pass (2026-12-18, later)
+
+The Go backend was ported to Node.js (>= 22, built-in `node:sqlite`, single pure-JS dependency `bcryptjs`) so the VPS runs it with plain `node server.js`. The Go source was removed from the working tree (still in git history at fdd8e33). Same SQLite schema, same SHA-256 token hashes, bcrypt admin passwords verify (`$2a$` prefix confirmed on the real DB).
+
+Verified end-to-end on a fresh Node DB (port 18080, fixture media on 8090):
+- Health, admin login, status (URLs present), provider create + import (2 live / 3 movies / 1 series / 2 episodes), library list with artwork URLs.
+- Curation (collection + add item), device pairing (code -> approve -> 64-hex token), manifest (profile/collections/artwork), favorite, play resolve (direct fixture HLS URL), `/api/app/me`.
+- Node tester (`backend/tester.js`) against Node server: `provider_live quick` 2/2 ok; `provider_item` on the deliberately broken movie failed with provider 404; `provider_sample deep` picked one movie + one series, both ok at 12.0 s decoded.
+- Headless Edge admin smoke against the Node server: all pages render, zero runtime exceptions; Overview now shows a **Server URLs** panel with Remote URL (from `LOUNGE_PUBLIC_URL` or the request origin) and Network URL(s) (LAN addresses) with Open/Copy buttons. Screenshot: `admin-overview.png`.
+- Existing Go database compatibility: Node opened `dist/windows/lounge.db` read-only and read providers/items/collections/devices/catalog_version (29) unchanged.
+
+Not re-verified in this pass: real Xtream/MAG accounts over the network (mock-server connector tests passed during the port), Mi Box hardware, and the actual VPS deployment itself.

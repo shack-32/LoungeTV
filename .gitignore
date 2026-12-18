@@ -5,6 +5,7 @@ backend/*.db
 backend/*.db-shm
 backend/*.db-wal
 dist/windows/lounge.db*
+dist/node-server/
 *.log
 
 # Android / Gradle

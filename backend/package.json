@@ -1,0 +1,17 @@
+{
+  "name": "lounge-tv-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lounge TV control plane: provider catalog, curated shelves, device pairing, tester queue. Node >= 22, no native build steps.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check src/store.js && node --check src/util.js && node --check src/server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2"
+  }
+}
