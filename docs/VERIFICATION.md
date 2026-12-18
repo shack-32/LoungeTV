@@ -88,3 +88,12 @@ Verified end-to-end on a fresh Node DB (port 18080, fixture media on 8090):
 - Existing Go database compatibility: Node opened `dist/windows/lounge.db` read-only and read providers/items/collections/devices/catalog_version (29) unchanged.
 
 Not re-verified in this pass: real Xtream/MAG accounts over the network (mock-server connector tests passed during the port), Mi Box hardware, and the actual VPS deployment itself.
+
+## Granny start channel + zap banner pass (2026-12-18, later)
+
+- Backend: `default_start_media_id` meta setting with `GET/PUT /api/admin/settings` (live channels listed from live shelves, validation that the choice is a live channel on a shelf). Manifest now carries `default_start_media_id` + `default_start_collection_id`. Setting it bumps the catalog version so TVs pick it up on refresh.
+- Admin: Overview gained a Granny start channel picker (grouped by shelf) with Save.
+- Android (v0.2.0): Granny-profile devices auto-start the default channel once per launch after the first successful catalog load (queue = that channel's full shelf, fetched fresh or from cache). Me profile unchanged.
+- Zap banner: now shows channel logo (or initial), title, "Channel n of total" and LIVE for 8 seconds, restarting on each zap. The OK HUD subtitle already showed the same position text.
+- Verified: settings GET/PUT and manifest fields on a test instance (default media 1 / collection 3 returned correctly; a shorthand-property bug found and fixed in getDefaultStart). APK rebuilt (versionCode 2 / 0.2.0) and installed to the Mi TV over ADB without launching, per request (pidof empty afterwards). Phone install from the previous request unchanged (already paired, server http://192.168.3.113:8080).
+- Auto-start and banner visuals were not re-screenshotted on the TV in this pass because the app was deliberately not launched after install; code path is the same playLive/zap machinery verified earlier.

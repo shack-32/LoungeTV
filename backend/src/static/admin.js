@@ -413,9 +413,14 @@ async function refreshOverview(isPoll) {
     return;
   }
   try {
-    const [dash, devices] = await Promise.all([adminApi('/api/admin/dashboard'), adminApi('/api/admin/devices')]);
+    const [dash, devices, settings] = await Promise.all([
+      adminApi('/api/admin/dashboard'),
+      adminApi('/api/admin/devices'),
+      adminApi('/api/admin/settings').catch(() => null),
+    ]);
     if (APP.route.page !== 'overview') return;
     APP.dashboard = dash;
+    APP.settings = settings;
     APP.devicesData = devices;
     APP.profiles = devices.profiles || [];
     paintOverview(dash);
@@ -463,6 +468,47 @@ function urlsPanelHtml(urls) {
     </div>
   </section>`;
 }
+function grannyStartPanelHtml(settings) {
+  const s = settings || {};
+  const channels = s.live_channels || [];
+  const current = Number(s.default_start_media_id) || 0;
+  const optFor = (value, label) => `<option value="${value}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`;
+  const options = [optFor(0, 'No start channel — open Home')];
+  let lastColl = null;
+  for (const ch of channels) {
+    if (ch.collection_id !== lastColl) {
+      if (lastColl !== null) options.push('</optgroup>');
+      options.push(`<optgroup label="${esc(ch.collection_name)}">`);
+      lastColl = ch.collection_id;
+    }
+    options.push(optFor(Number(ch.media_id), `${Number(ch.position) + 1}. ${ch.title}`));
+  }
+  if (lastColl !== null) options.push('</optgroup>');
+  const currentCh = channels.find(c => Number(c.media_id) === current);
+  return `<section class="panel">
+    <div class="panel-head"><h2>${ic('play', 16)} Granny start channel</h2><span class="panel-note">opens by default on the Granny profile</span></div>
+    <div class="list-row" style="gap:10px">
+      <div class="main-col">
+        <div class="meta-line">When the TV app opens for Granny, this channel starts playing. Up/Down then moves through its shelf in shelf order. The Me profile is unchanged.</div>
+        ${currentCh ? '' : `<div class="meta-line">No start channel set yet.</div>`}
+      </div>
+      <div class="side-col">
+        <select class="input" id="granny-start-select" aria-label="Granny start channel" style="max-width:320px">${options.join('')}</select>
+        <button class="btn small primary" type="button" onclick="saveGrannyStart(this)">${ic('check', 14)} Save</button>
+      </div>
+    </div>
+  </section>`;
+}
+async function saveGrannyStart(btn) {
+  const sel = $('#granny-start-select');
+  if (!sel) return;
+  setBusy(btn, true, 'Saving…');
+  try {
+    await adminApi('/api/admin/settings', { method: 'PUT', body: { default_start_media_id: Number(sel.value) || 0 } });
+    toast('Start channel saved. The TV picks it up on its next refresh.');
+    setBusy(btn, false);
+  } catch (e) { toast(e.message, 'error'); setBusy(btn, false); }
+}
 function paintOverview(d) {
   const t = d.tests || {};
   const testTotal = (t.ok || 0) + (t.slow || 0) + (t.failed || 0);
@@ -497,6 +543,8 @@ function paintOverview(d) {
 
     <div style="height:20px"></div>
     ${urlsPanelHtml(d.urls)}
+    <div style="height:20px"></div>
+    ${grannyStartPanelHtml(APP.settings)}
     <div style="height:20px"></div>
     <div class="overview-grid">
       <div class="stack">

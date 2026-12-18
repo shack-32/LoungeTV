@@ -53,6 +53,13 @@ export class Store {
     return row ? String(row.value) : '';
   }
 
+  setMeta(key, value) {
+    this.exec(
+      `INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+      key, String(value),
+    );
+  }
+
   catalogVersion() {
     const v = parseInt(this.getMeta('catalog_version').trim(), 10);
     return Number.isFinite(v) ? v : 0;

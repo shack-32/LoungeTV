@@ -15,6 +15,7 @@ import { registerCurationRoutes } from './src/routes/curation.js';
 import { registerDeviceRoutes } from './src/routes/devices.js';
 import { registerAppRoutes } from './src/routes/appApi.js';
 import { registerTestRoutes } from './src/routes/tests.js';
+import { registerSettingsRoutes } from './src/routes/settings.js';
 import { attachArtwork } from './src/routes/artwork.js';
 
 function parseArgs(argv) {
@@ -69,6 +70,7 @@ async function main() {
   registerDeviceRoutes(srv);
   registerAppRoutes(srv);
   registerTestRoutes(srv, imports);
+  registerSettingsRoutes(srv);
 
   if (process.env.LOUNGE_ADMIN_PASSWORD) {
     try {

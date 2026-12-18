@@ -24,7 +24,13 @@ data class CollectionSummary(
     val preview: List<MediaCard>,
 )
 
-data class Manifest(val version: Long, val profile: Profile, val collections: List<CollectionSummary>)
+data class Manifest(
+    val version: Long,
+    val profile: Profile,
+    val collections: List<CollectionSummary>,
+    val defaultStartMediaId: Long = 0,
+    val defaultStartCollectionId: Long = 0,
+)
 
 data class ContinueItem(
     val media: MediaCard,
@@ -126,6 +132,8 @@ fun parseManifest(raw: String): Manifest {
         version = o.optLong("version", 0),
         profile = o.obj("profile").toProfile(),
         collections = cols.sortedBy { it.position },
+        defaultStartMediaId = o.optLong("default_start_media_id", 0),
+        defaultStartCollectionId = o.optLong("default_start_collection_id", 0),
     )
 }
 

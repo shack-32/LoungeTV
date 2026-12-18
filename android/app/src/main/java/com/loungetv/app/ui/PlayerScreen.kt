@@ -42,6 +42,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +59,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.loungetv.app.LoungeViewModel
 import com.loungetv.app.PlayerUi
 import kotlinx.coroutines.delay
@@ -293,7 +295,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     LaunchedEffect(isLive, media.id, session?.generation) {
         if (isLive && session != null) {
             showZapBanner = true
-            delay(3200)
+            delay(8000)
             showZapBanner = false
         } else {
             showZapBanner = false
@@ -490,15 +492,41 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 if (subtitle.isNotBlank()) Text(subtitle, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         } else if (isLive && showZapBanner && !loading) {
+            val bannerArt = media.artwork.ifBlank { media.backdrop }
             Row(
-                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = if (isTv) 34.dp else 14.dp, top = if (isTv) 24.dp else 14.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = if (isTv) 34.dp else 14.dp, top = if (isTv) 24.dp else 14.dp).clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.78f)).padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(LoungeColors.Ember).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Box(
+                    modifier = Modifier.size(if (isTv) 52.dp else 42.dp).clip(RoundedCornerShape(10.dp)).background(LoungeColors.SurfaceHi),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bannerArt.isNotBlank()) {
+                        AsyncImage(
+                            model = bannerArt,
+                            contentDescription = media.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(5.dp),
+                        )
+                    } else {
+                        Text(media.title.take(1).uppercase(), color = LoungeColors.Paper, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(media.title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (p.liveQueue.isNotEmpty() && p.liveIndex >= 0) {
+                        Text(
+                            "Channel ${p.liveIndex + 1} of ${p.liveQueue.size}",
+                            color = LoungeColors.Muted,
+                            style = if (isTv) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Row(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(LoungeColors.Ember).padding(horizontal = 9.dp, vertical = 3.dp)) {
                     Text("LIVE", color = LoungeColors.EmberOn, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
-                Text(media.title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 

@@ -2,6 +2,7 @@
 import { writeJSON, fail, pathInt } from '../util.js';
 import { nowISO } from '../store.js';
 import { resolveProviderStream } from './resolve.js';
+import { getDefaultStart } from './settings.js';
 
 const APP_ARTWORK_SQL = `COALESCE(NULLIF(m.artwork,''), (SELECT CASE m.kind WHEN 'live' THEN COALESCE(NULLIF(pi.logo,''), NULLIF(pi.poster,''), NULLIF(pi.backdrop,'')) ELSE COALESCE(NULLIF(pi.poster,''), NULLIF(pi.logo,''), NULLIF(pi.backdrop,'')) END FROM media_sources ms JOIN provider_items pi ON pi.id=ms.provider_item_id WHERE ms.media_id=m.id AND pi.active=1 ORDER BY ms.priority, ms.id LIMIT 1), m.backdrop, '')`;
 
@@ -44,12 +45,15 @@ export function registerAppRoutes(srv) {
       preview: appCollectionCards(srv, c.id, 12),
     }));
     const prof = srv.st.queryOne(`SELECT name FROM profiles WHERE id=?`, d.profileId);
+    const defStart = getDefaultStart(srv);
     writeJSON(ctx.res, 200, {
       version: srv.st.catalogVersion(),
       server_time: nowISO(),
       profile: { id: d.profileId, name: prof?.name || '' },
       device: { id: d.id, name: d.name, kind: d.kind },
       collections,
+      default_start_media_id: defStart.mediaId,
+      default_start_collection_id: defStart.collectionId,
     });
   });
 

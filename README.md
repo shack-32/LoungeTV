@@ -124,7 +124,8 @@ Or from the repo root:
 
 - **Home:** “For Granny” with profile chip, Refresh and Settings (icon-only on phone), Continue Watching, Favorites, and the collection rows that have at least one title. Each row ends with a **See all** card opening the collection.
 - **Series:** episode rows show Watched/Resume, progress bars, and Play. Finishing an episode automatically starts the next one (including across seasons); after the final episode a Finished panel offers Replay/Back.
-- **Live:** Up/Down zaps through the current live queue with a short channel banner; a HUD button returns to the last channel. Live playback shows LIVE in the HUD.
+- **Live:** Up/Down zaps through the current live queue; the channel banner (logo when the provider has one, title, “Channel n of total”, LIVE) stays for 8 seconds and restarts on every zap. A HUD button returns to the last channel. Live playback shows LIVE in the HUD.
+- **Granny start channel:** in admin → Overview → **Granny start channel**, pick a live channel. Devices paired to the **Granny** profile open straight into that channel (with its shelf as the zap queue) on launch; the Me profile is unchanged. No start channel set = open Home as before.
 - **Fallbacks:** on a player error the app re-resolves the same source once (handles expired MAG links) before moving to the next source. The server resolves candidates in priority order.
 - **Caching:** manifest + Me are cached as JSON; collection and series-episode responses are cached per id and cleared when the catalog version changes. The last successful data is shown with a “Showing the saved copy” banner if a request fails.
 - **Playback errors:** playback events are posted to the admin dashboard.

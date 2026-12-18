@@ -106,6 +106,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     private var lastPositionMs = 0L
     private var lastDurationMs = 0L
     private var lastRefreshAt = 0L
+    private var autoStartAttempted = false
     private var periodicJob: Job? = null
     private var detailRequestId = 0L
 
@@ -256,6 +257,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadAfterPairing() {
         pairRequestSeq++
+        autoStartAttempted = false
         clearAllCache()
         manifest = null
         me = MeData()
@@ -273,6 +275,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     private fun signOut(notice: String? = null) {
         pairRequestSeq++
         playbackSeq++
+        autoStartAttempted = false
         prefs.edit().remove("device_token").remove("device_name").remove("profile_name").remove("profile_id").apply()
         clearAllCache()
         player = null
@@ -315,6 +318,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
                 lastRefreshAt = System.currentTimeMillis()
                 if (auth is AuthState.LoadingCatalog || auth is AuthState.LoadError) auth = AuthState.Ready
                 else if (manual) message = "Up to date."
+                maybeAutoStartDefaultChannel()
             } catch (e: Exception) {
                 if (e is ApiException && e.status == 401) {
                     signOut("This device was signed out. Pair it again.")
@@ -335,6 +339,46 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppForeground() {
         if (auth is AuthState.Ready && !refreshing && lastRefreshAt > 0 && System.currentTimeMillis() - lastRefreshAt > 10 * 60 * 1000L) refresh()
+    }
+
+    /**
+     * Granny profile only: once per app launch, start the admin-chosen default
+     * live channel with its shelf as the zap queue (Up/Down moves through it).
+     * The Me profile is untouched. Runs after the first successful catalog
+     * refresh; hourly/manual refreshes never re-trigger it.
+     */
+    private fun maybeAutoStartDefaultChannel() {
+        if (autoStartAttempted) return
+        val m = manifest ?: return
+        if (!m.profile.name.equals("Granny", ignoreCase = true)) return
+        if (m.defaultStartMediaId <= 0) return
+        if (player != null) return
+        autoStartAttempted = true
+        val targetId = m.defaultStartMediaId
+        val collId = m.defaultStartCollectionId
+        viewModelScope.launch {
+            var queue: List<MediaCard> = emptyList()
+            if (collId > 0) {
+                try {
+                    val raw = api().getRaw("/api/app/collections/$collId")
+                    cacheWrite("collection_$collId.json", raw)
+                    queue = parseCollectionDetail(raw).items
+                } catch (e: Exception) {
+                    if (e is ApiException && e.status == 401) { signOut("This device was signed out. Pair it again."); return@launch }
+                    val cached = cacheRead("collection_$collId.json")
+                    if (cached != null) {
+                        try { queue = parseCollectionDetail(cached).items } catch (_: Exception) { }
+                    }
+                }
+            }
+            if (queue.isEmpty()) {
+                val summary = m.collections.firstOrNull { it.id == collId }
+                    ?: m.collections.firstOrNull { s -> s.preview.any { it.id == targetId } }
+                queue = summary?.preview ?: emptyList()
+            }
+            val idx = queue.indexOfFirst { it.id == targetId }
+            if (idx >= 0 && player == null) playLive(queue, idx)
+        }
     }
 
     fun retryInitialLoad() {
