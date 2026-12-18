@@ -184,7 +184,11 @@ fun HomeScreen(vm: LoungeViewModel, isTv: Boolean) {
     val posterWidth = if (isTv) 148.dp else 112.dp
     val continueWidth = if (isTv) 300.dp else 226.dp
     val rowSpacing = if (isTv) 18.dp else 12.dp
+    // Home order: Live TV shelves first, then Series, then Movies at the
+    // bottom. Within each kind, admin shelf order is kept.
+    val kindRank = mapOf("live" to 0, "series" to 1, "movie" to 2)
     val visibleCollections = manifest.collections.filter { it.count > 0 }
+        .sortedWith(compareBy({ kindRank[it.kind] ?: 3 }, { it.position }, { it.id }))
     val hasAnything = me.continueWatching.isNotEmpty() || me.favorites.isNotEmpty() || visibleCollections.isNotEmpty()
 
     LazyColumn(
@@ -253,7 +257,7 @@ fun HomeScreen(vm: LoungeViewModel, isTv: Boolean) {
         visibleCollections.forEach { col ->
             item(key = "collection-${col.id}") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RowTitle(col.name, "${col.count} title${if (col.count == 1) "" else "s"}", isTv)
+                    RowTitle(col.name, "${col.count} title${if (col.count == 1) "" else "s"}", isTv, onClick = { vm.openCollection(col) })
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(rowSpacing)) {
                         items(col.preview, key = { "${col.id}-${it.id}" }) { card ->
                             PosterCard(card, onClick = { vm.playCollectionCard(col, card) }, modifier = Modifier.width(posterWidth), isTv = isTv)
@@ -272,10 +276,26 @@ fun HomeScreen(vm: LoungeViewModel, isTv: Boolean) {
 }
 
 @Composable
-private fun RowTitle(title: String, subtitle: String?, isTv: Boolean) {
-    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
-        if (subtitle != null) Text(subtitle, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 3.dp))
+private fun RowTitle(title: String, subtitle: String?, isTv: Boolean, onClick: (() -> Unit)? = null) {
+    @Composable
+    fun TitleRow() {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge)
+            if (subtitle != null) Text(subtitle, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 3.dp))
+        }
+    }
+    if (onClick == null) {
+        TitleRow()
+    } else {
+        // Tappable/focusable shelf title: opens the full shelf list.
+        FocusSurface(
+            borderIdle = Color.Transparent,
+            background = Color.Transparent,
+            scaleFocused = 1f,
+            onClick = onClick,
+        ) {
+            Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { TitleRow() }
+        }
     }
 }
 

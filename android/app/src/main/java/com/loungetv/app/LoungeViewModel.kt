@@ -849,7 +849,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun closePlayer() {
+    fun closePlayer(navigateToLiveList: Boolean = true) {
         val p = player ?: return
         val pos = lastPositionMs
         val dur = lastDurationMs
@@ -859,7 +859,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         // Back/Close from live TV returns to that channel's shelf list (the
         // channel list), not Home. Movies/series keep returning to the
         // previous screen (detail/home) as before.
-        if (p.media.kind == "live") {
+        if (navigateToLiveList && p.media.kind == "live") {
             val summary = manifest?.collections?.firstOrNull { it.id == p.liveCollectionId && p.liveCollectionId > 0L }
                 ?: manifest?.collections?.firstOrNull { c -> c.kind == "live" && c.preview.any { it.id == p.media.id } }
             if (summary != null) openCollection(summary)
@@ -879,5 +879,24 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         periodicJob?.cancel()
         super.onCleared()
+    }
+
+    /**
+     * Player HUD section switch: leave the player and open the first shelf of
+     * the requested kind (live/movie) as a list to pick from. Movies/series
+     * are chosen from that poster list — there is no channel zapping for VOD.
+     */
+    fun openCollectionOfKind(kind: String) {
+        val target = manifest?.collections?.firstOrNull { it.kind == kind && it.count > 0 }
+        if (target == null) {
+            message = when (kind) {
+                "movie" -> "No movies shelf yet. Add one in the admin panel."
+                "live" -> "No live TV shelf yet. Add one in the admin panel."
+                else -> "That shelf isn't available yet."
+            }
+            return
+        }
+        closePlayer(navigateToLiveList = false)
+        openCollection(target)
     }
 }

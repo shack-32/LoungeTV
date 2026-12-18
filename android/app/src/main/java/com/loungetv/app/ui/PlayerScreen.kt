@@ -342,6 +342,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
             isLive -> {
                 add(HudAction("Previous") { vm.zapLive(-1) })
                 add(HudAction("Next") { vm.zapLive(1) })
+                add(HudAction("Switch to movies") { vm.openCollectionOfKind("movie") })
                 add(HudAction(if (favorite) "Favorited" else "Favorite", Icons.Filled.Favorite) { vm.toggleFavorite(media) })
                 if (p.previousLiveIndex != null) add(HudAction("Last channel") { vm.playLastChannel() })
                 add(HudAction("Channel list", Icons.Filled.Close) { vm.closePlayer() })
@@ -352,6 +353,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 })
                 add(HudAction("-10s") { seekBy(-10_000L) })
                 add(HudAction("+10s") { seekBy(10_000L) })
+                add(HudAction("Switch to Live TV") { vm.openCollectionOfKind("live") })
                 add(HudAction(if (favorite) "Favorited" else "Favorite", Icons.Filled.Favorite) { vm.toggleFavorite(media) })
                 add(HudAction("Close player", Icons.Filled.Close) { vm.closePlayer() })
             }
