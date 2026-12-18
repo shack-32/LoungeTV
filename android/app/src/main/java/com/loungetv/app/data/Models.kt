@@ -32,6 +32,7 @@ data class Manifest(
     val defaultStartCollectionId: Long = 0,
     val lastLiveMediaId: Long = 0,
     val lastLiveCollectionId: Long = 0,
+    val deviceKind: String = "",
 )
 
 data class ContinueItem(
@@ -138,6 +139,7 @@ fun parseManifest(raw: String): Manifest {
         defaultStartCollectionId = o.optLong("default_start_collection_id", 0),
         lastLiveMediaId = o.optLong("last_live_media_id", 0),
         lastLiveCollectionId = o.optLong("last_live_collection_id", 0),
+        deviceKind = o.optJSONObject("device")?.optString("kind", "") ?: "",
     )
 }
 

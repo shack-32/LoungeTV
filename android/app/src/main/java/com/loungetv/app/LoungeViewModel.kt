@@ -353,7 +353,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     private fun maybeAutoStartDefaultChannel() {
         if (autoStartAttempted) return
         val m = manifest ?: return
-        if (!m.profile.name.equals("Granny", ignoreCase = true)) return
+        if (!m.profile.name.equals("Granny", ignoreCase = true) && m.deviceKind != "tv") return
         if (player != null) return
         autoStartAttempted = true
         viewModelScope.launch {
@@ -786,11 +786,10 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     fun zapLive(delta: Int) {
         val p = player ?: return
         if (p.media.kind != "live" || p.liveIndex < 0 || p.liveQueue.isEmpty()) return
-        val next = p.liveIndex + delta
-        if (next !in p.liveQueue.indices) {
-            message = if (delta > 0) "That's the last channel." else "That's the first channel."
-            return
-        }
+        // Cycle through the shelf: past the last channel wraps to the first,
+        // before the first wraps to the last.
+        val next = (p.liveIndex + delta).mod(p.liveQueue.size)
+        if (next == p.liveIndex) return
         startPlayback(p.liveQueue[next], liveQueue = p.liveQueue, liveIndex = next, previousLiveIndex = p.liveIndex, liveCollectionId = p.liveCollectionId)
     }
 

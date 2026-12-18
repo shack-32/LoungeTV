@@ -122,6 +122,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
 
     var hudVisible by remember { mutableStateOf(false) }
     var hudFocus by remember { mutableStateOf(0) }
+    var hudActivity by remember { mutableStateOf(0L) }
     var isPlaying by remember { mutableStateOf(false) }
     var showZapBanner by remember { mutableStateOf(false) }
     var seekHint by remember { mutableStateOf<String?>(null) }
@@ -285,6 +286,13 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     LaunchedEffect(hudVisible) {
         if (isTv) runCatching { focusRequester.requestFocus() }
     }
+    // Auto-hide the HUD (title bar + buttons) after 5s without key activity.
+    // Error/end screens stay until dismissed by Back.
+    LaunchedEffect(hudVisible, hudActivity, p.error, p.ended) {
+        if (!hudVisible || p.error != null || p.ended) return@LaunchedEffect
+        delay(5000)
+        if (hudVisible && p.error == null && !p.ended) { hudVisible = false; hudFocus = 0 }
+    }
     LaunchedEffect(Unit) {
         if (isTv) runCatching { focusRequester.requestFocus() }
     }
@@ -294,8 +302,10 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     LaunchedEffect(session?.generation) {
         if (session != null && p.error == null && !p.ended) { hudVisible = false; hudFocus = 0 }
     }
-    LaunchedEffect(isLive, media.id, session?.generation) {
-        if (isLive && session != null) {
+    LaunchedEffect(isLive, media.id, p.liveIndex) {
+        // Show the zap banner the moment the channel changes — including while
+        // the new stream is still resolving/loading — for 8 seconds.
+        if (isLive) {
             showZapBanner = true
             delay(8000)
             showZapBanner = false
@@ -362,12 +372,16 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (hudVisible) hudActivity = System.currentTimeMillis()
                 val native = event.nativeKeyEvent.keyCode
                 val normal = p.error == null && !p.ended && session != null && !loading
+                // Zapping works even while the previous channel is still
+                // loading — the banner shows the new channel immediately.
+                val canZap = p.error == null && !p.ended && isLive && !hudVisible
 
                 // Dedicated remote/media keys first.
                 if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP || native == android.view.KeyEvent.KEYCODE_CHANNEL_DOWN) {
-                    if (normal && isLive && !hudVisible) vm.zapLive(if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP) -1 else 1)
+                    if (canZap) vm.zapLive(if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP) 1 else -1)
                     return@onPreviewKeyEvent true
                 }
                 if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || native == android.view.KeyEvent.KEYCODE_HEADSETHOOK) {
@@ -389,8 +403,9 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                         true
                     }
                     event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
-                        val delta = if (event.key == Key.DirectionUp) -1 else 1
-                        if (!hudVisible && isLive && normal) vm.zapLive(delta)
+                        // Up = next channel (+1, wraps), Down = previous (-1, wraps).
+                        val delta = if (event.key == Key.DirectionUp) 1 else -1
+                        if (canZap) vm.zapLive(delta)
                         true
                     }
                     center -> {
@@ -495,7 +510,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 }
                 if (subtitle.isNotBlank()) Text(subtitle, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        } else if (isLive && showZapBanner && !loading) {
+        } else if (isLive && showZapBanner) {
             val bannerArt = media.artwork.ifBlank { media.backdrop }
             Row(
                 modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = if (isTv) 34.dp else 14.dp, top = if (isTv) 24.dp else 14.dp).clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.78f)).padding(horizontal = 14.dp, vertical = 10.dp),
@@ -526,6 +541,12 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                             style = if (isTv) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                         )
+                    }
+                    if (loading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CircularProgressIndicator(color = LoungeColors.Ember, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            Text("Loading…", color = LoungeColors.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        }
                     }
                 }
                 Row(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(LoungeColors.Ember).padding(horizontal = 9.dp, vertical = 3.dp)) {
