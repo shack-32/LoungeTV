@@ -7,7 +7,7 @@ plugins {
 }
 
 val serverUrl = (project.findProperty("lounge.serverUrl") as String?) ?: ""
-val appVersionName = "0.2.1"
+val appVersionName = "0.2.2"
 
 android {
     namespace = "com.loungetv.app"
@@ -17,7 +17,7 @@ android {
         applicationId = "com.loungetv.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         versionName = appVersionName
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$serverUrl\"")
     }

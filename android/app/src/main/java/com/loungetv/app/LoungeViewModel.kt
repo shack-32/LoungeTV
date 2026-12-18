@@ -63,6 +63,7 @@ data class PlayerUi(
     val liveQueue: List<MediaCard> = emptyList(),
     val liveIndex: Int = -1,
     val previousLiveIndex: Int? = null,
+    val liveCollectionId: Long = 0,
     val episodeQueue: List<Episode> = emptyList(),
     val episodeIndex: Int = -1,
     val session: PlaySession? = null,
@@ -361,7 +362,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
             val firstLive = m.collections.firstOrNull { it.kind == "live" }
             if (firstLive != null && player == null) {
                 val (queue, _) = resolveLiveQueue(firstLive.id, 0)
-                if (queue.isNotEmpty() && player == null) playLive(queue, 0)
+                if (queue.isNotEmpty() && player == null) playLive(queue, 0, collectionId = firstLive.id)
             }
         }
     }
@@ -370,7 +371,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         if (targetId <= 0) return false
         val (queue, idx) = resolveLiveQueue(collId, targetId)
         if (idx < 0 || player != null) return false
-        playLive(queue, idx)
+        playLive(queue, idx, collectionId = collId)
         return true
     }
 
@@ -633,9 +634,9 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun playLive(queue: List<MediaCard>, index: Int, previousIndex: Int? = null) {
+    fun playLive(queue: List<MediaCard>, index: Int, previousIndex: Int? = null, collectionId: Long = 0) {
         val media = queue.getOrNull(index) ?: return
-        startPlayback(media, liveQueue = queue, liveIndex = index, previousLiveIndex = previousIndex)
+        startPlayback(media, liveQueue = queue, liveIndex = index, previousLiveIndex = previousIndex, liveCollectionId = collectionId)
     }
 
     fun playEpisode(media: MediaCard, episodes: List<Episode>, index: Int) {
@@ -651,6 +652,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         liveQueue: List<MediaCard> = emptyList(),
         liveIndex: Int = -1,
         previousLiveIndex: Int? = null,
+        liveCollectionId: Long = 0,
         episodeQueue: List<Episode> = emptyList(),
         episodeIndex: Int = -1,
     ) {
@@ -667,6 +669,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
             liveQueue = liveQueue,
             liveIndex = liveIndex,
             previousLiveIndex = previousLiveIndex,
+            liveCollectionId = liveCollectionId,
             episodeQueue = episodeQueue,
             episodeIndex = episodeIndex,
         )
@@ -717,6 +720,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         startPlayback(
             p.media, p.episodeKey, p.episodeLabel, startPositionMs = 0,
             liveQueue = p.liveQueue, liveIndex = p.liveIndex, previousLiveIndex = p.previousLiveIndex,
+            liveCollectionId = p.liveCollectionId,
             episodeQueue = p.episodeQueue, episodeIndex = p.episodeIndex,
         )
     }
@@ -787,14 +791,14 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
             message = if (delta > 0) "That's the last channel." else "That's the first channel."
             return
         }
-        startPlayback(p.liveQueue[next], liveQueue = p.liveQueue, liveIndex = next, previousLiveIndex = p.liveIndex)
+        startPlayback(p.liveQueue[next], liveQueue = p.liveQueue, liveIndex = next, previousLiveIndex = p.liveIndex, liveCollectionId = p.liveCollectionId)
     }
 
     fun playLastChannel() {
         val p = player ?: return
         val prev = p.previousLiveIndex ?: return
         if (p.media.kind != "live" || prev !in p.liveQueue.indices || prev == p.liveIndex) return
-        startPlayback(p.liveQueue[prev], liveQueue = p.liveQueue, liveIndex = prev, previousLiveIndex = p.liveIndex)
+        startPlayback(p.liveQueue[prev], liveQueue = p.liveQueue, liveIndex = prev, previousLiveIndex = p.liveIndex, liveCollectionId = p.liveCollectionId)
     }
 
     fun updatePlaybackPosition(positionMs: Long, durationMs: Long) {
@@ -853,6 +857,14 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         playbackSeq++
         player = null
         retriedSameAttempt = false
+        // Back/Close from live TV returns to that channel's shelf list (the
+        // channel list), not Home. Movies/series keep returning to the
+        // previous screen (detail/home) as before.
+        if (p.media.kind == "live") {
+            val summary = manifest?.collections?.firstOrNull { it.id == p.liveCollectionId && p.liveCollectionId > 0L }
+                ?: manifest?.collections?.firstOrNull { c -> c.kind == "live" && c.preview.any { it.id == p.media.id } }
+            if (summary != null) openCollection(summary)
+        }
         val token = deviceToken()
         if (token.isBlank()) return
         viewModelScope.launch {

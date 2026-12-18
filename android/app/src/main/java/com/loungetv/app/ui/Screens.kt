@@ -330,7 +330,7 @@ fun CollectionScreen(vm: LoungeViewModel, isTv: Boolean) {
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
                 ) {
                     gridItemsIndexed(detail.items, key = { _, it -> it.id }) { idx, ch ->
-                        ChannelTile(ch, onClick = { vm.playLive(detail.items, idx) }, modifier = Modifier.fillMaxWidth(), isTv = isTv)
+                        ChannelTile(ch, onClick = { vm.playLive(detail.items, idx, collectionId = sc.summary.id) }, modifier = Modifier.fillMaxWidth(), isTv = isTv)
                     }
                 }
                 else -> LazyVerticalGrid(

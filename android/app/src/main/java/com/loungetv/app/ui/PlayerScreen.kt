@@ -11,6 +11,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -328,9 +330,11 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 add(HudAction("Back", Icons.Filled.Close) { vm.closePlayer() })
             }
             isLive -> {
+                add(HudAction("Previous") { vm.zapLive(-1) })
+                add(HudAction("Next") { vm.zapLive(1) })
                 add(HudAction(if (favorite) "Favorited" else "Favorite", Icons.Filled.Favorite) { vm.toggleFavorite(media) })
                 if (p.previousLiveIndex != null) add(HudAction("Last channel") { vm.playLastChannel() })
-                add(HudAction("Close player", Icons.Filled.Close) { vm.closePlayer() })
+                add(HudAction("Channel list", Icons.Filled.Close) { vm.closePlayer() })
             }
             else -> {
                 add(HudAction(if (isPlaying) "Pause" else "Play", if (isPlaying) null else Icons.Filled.PlayArrow, primary = true) {
@@ -538,7 +542,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
 
         if (hudVisible && actions.isNotEmpty()) {
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = if (isTv) 32.dp else 12.dp, vertical = if (isTv) 26.dp else 18.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().horizontalScroll(rememberScrollState()).padding(horizontal = if (isTv) 32.dp else 12.dp, vertical = if (isTv) 26.dp else 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
