@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">
+  <rect width="320" height="180" fill="#1b222b"/>
+  <rect x="24" y="24" width="272" height="132" rx="16" fill="#f1e8da"/>
+  <circle cx="116" cy="90" r="38" fill="#c2410c"/>
+  <text x="176" y="86" font-family="Arial, sans-serif" font-size="22" font-weight="700" fill="#1b222b">LOUNGE</text>
+  <text x="176" y="112" font-family="Arial, sans-serif" font-size="16" fill="#5f5a53">NEWS</text>
+</svg>

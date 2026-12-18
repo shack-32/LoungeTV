@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="480" viewBox="0 0 320 480">
+  <rect width="320" height="480" fill="#1b222b"/>
+  <rect x="26" y="28" width="268" height="424" rx="18" fill="#e8ded0"/>
+  <circle cx="160" cy="190" r="74" fill="#c2410c"/>
+  <path d="M98 324h124" stroke="#1b222b" stroke-width="10" stroke-linecap="round"/>
+  <path d="M118 352h84" stroke="#1b222b" stroke-width="7" stroke-linecap="round" opacity=".45"/>
+  <text x="160" y="420" font-family="Arial, sans-serif" font-size="18" font-weight="700" text-anchor="middle" fill="#1b222b">LOUNGE TV</text>
+</svg>

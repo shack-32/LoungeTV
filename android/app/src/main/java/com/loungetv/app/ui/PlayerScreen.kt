@@ -1,0 +1,528 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.loungetv.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import com.loungetv.app.LoungeViewModel
+import com.loungetv.app.PlayerUi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+private data class HudAction(
+    val label: String,
+    val icon: ImageVector? = null,
+    val primary: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun HudActionButton(action: HudAction, selected: Boolean, isTv: Boolean) {
+    val shape = RoundedCornerShape(13.dp)
+    val bg = when {
+        selected -> LoungeColors.Ember
+        action.primary && !isTv -> LoungeColors.Ember
+        else -> LoungeColors.SurfaceHi.copy(alpha = 0.95f)
+    }
+    val fg = when {
+        selected -> LoungeColors.EmberOn
+        action.primary && !isTv -> LoungeColors.EmberOn
+        action.primary -> LoungeColors.EmberBright
+        else -> LoungeColors.Paper
+    }
+    val border = when {
+        selected -> LoungeColors.Paper
+        action.primary -> LoungeColors.Ember
+        else -> LoungeColors.Line
+    }
+    val base = Modifier
+        .border(if (selected) 2.dp else 1.dp, border, shape)
+        .clip(shape)
+        .background(bg)
+    val touchable = if (!isTv) Modifier.clickable { action.onClick() } else Modifier
+    Row(
+        modifier = (if (isTv) base else base.then(touchable)).padding(horizontal = if (isTv) 20.dp else 15.dp, vertical = if (isTv) 13.dp else 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (action.icon != null) {
+            Icon(action.icon, contentDescription = null, tint = fg, modifier = Modifier.size(if (isTv) 22.dp else 19.dp))
+        }
+        Text(action.label, color = fg, style = if (isTv) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
+    val p = vm.player ?: return
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val exo = remember { ExoPlayer.Builder(context).build() }
+
+    var hudVisible by remember { mutableStateOf(false) }
+    var hudFocus by remember { mutableStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var showZapBanner by remember { mutableStateOf(false) }
+    var seekHint by remember { mutableStateOf<String?>(null) }
+    var activePlaybackId by remember { mutableStateOf(-1L) }
+    var resumeAt by remember { mutableStateOf(0L) }
+    var lastReport by remember { mutableStateOf(0L) }
+    var hasFirstFrame by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
+
+    val media = p.media
+    val isLive = media.kind == "live"
+    val session = p.session
+    val favorite = vm.isFavorite(media.id)
+    // Also treat "source prepared but no picture yet" as loading: ExoPlayer can
+    // spend several seconds retrying an HTTP stream internally before it fires
+    // onPlayerError, and that gap must show a spinner, not a black screen.
+    val waitingForPicture = session != null && !hasFirstFrame && p.error == null && !p.ended
+    val loading = p.loading || (session == null && p.error == null && !p.ended) || waitingForPicture
+    val currentKey = "${media.id}|${p.episodeKey}"
+
+    // Keep the screen awake while the player is on screen.
+    DisposableEffect(Unit) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
+
+    BackHandler(enabled = true) {
+        if (hudVisible && p.error == null && !p.ended) hudVisible = false else vm.closePlayer()
+    }
+
+    DisposableEffect(exo) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing && exo.playbackState == Player.STATE_READY) {
+                    val pos = exo.currentPosition.coerceAtLeast(0)
+                    val dur = if (exo.duration > 0) exo.duration else 0L
+                    resumeAt = pos
+                    vm.updatePlaybackPosition(pos, dur)
+                    vm.reportProgress(pos, dur)
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_ENDED) {
+                    val dur = if (exo.duration > 0) exo.duration else 0L
+                    vm.reportProgress(dur, dur)
+                    vm.onPlaybackEnded()
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                hasFirstFrame = true
+                isBuffering = false
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                vm.onPlaybackError(error.errorCodeName + (error.message?.let { ": $it" } ?: ""))
+            }
+        }
+        exo.addListener(listener)
+        onDispose {
+            exo.removeListener(listener)
+            exo.release()
+        }
+    }
+
+    // Starting a new attempt (including a same-attempt refresh or fallback)
+    // stops the old stream while loading so its audio never runs underneath.
+    LaunchedEffect(p.loading, p.playbackId) {
+        if (p.loading) runCatching { exo.stop() }
+    }
+
+    // Prepare a fresh media source whenever the backend resolves a new session
+    // generation (first attempt, same-attempt refresh, or the next backup source).
+    LaunchedEffect(session?.generation) {
+        val s = session ?: return@LaunchedEffect
+        val info = s.info
+        val newPlayback = activePlaybackId != p.playbackId
+        val startAt = if (newPlayback) p.startPositionMs.coerceAtLeast(0) else resumeAt.coerceAtLeast(0)
+        val headers = info.headers
+        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        val rest = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(12_000)
+            .setDefaultRequestProperties(rest)
+        if (!ua.isNullOrBlank()) http.setUserAgent(ua)
+        val item = MediaItem.Builder()
+            .setUri(info.url)
+            .apply { if (info.url.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8) }
+            .build()
+        val source = DefaultMediaSourceFactory(http).createMediaSource(item)
+        hasFirstFrame = false
+        isBuffering = false
+        exo.setMediaSource(source)
+        exo.prepare()
+        if (startAt > 0) exo.seekTo(startAt)
+        exo.playWhenReady = true
+        activePlaybackId = p.playbackId
+        resumeAt = startAt
+        lastReport = 0L
+        vm.updatePlaybackPosition(startAt, 0)
+    }
+
+    // Watchdogs: never leave a black screen behind an endless spinner. A
+    // source that shows no first picture within 18s, or stalls mid-stream for
+    // 15s, is reported through the normal retry/fallback/error path.
+    LaunchedEffect(session?.generation, p.loading, p.error, p.ended, hasFirstFrame) {
+        val s = session ?: return@LaunchedEffect
+        if (p.loading || p.error != null || p.ended || hasFirstFrame) return@LaunchedEffect
+        delay(18_000)
+        if (!hasFirstFrame && session?.generation == s.generation && !p.ended && p.error == null && !p.loading) {
+            vm.onPlaybackError("stream did not start in time")
+        }
+    }
+    LaunchedEffect(session?.generation, p.loading, p.error, p.ended, hasFirstFrame, isBuffering) {
+        val s = session ?: return@LaunchedEffect
+        if (p.loading || p.error != null || p.ended || !hasFirstFrame || !isBuffering) return@LaunchedEffect
+        delay(15_000)
+        if (hasFirstFrame && isBuffering && session?.generation == s.generation && !p.ended && p.error == null && !p.loading) {
+            vm.onPlaybackError("stream stalled while buffering")
+        }
+    }
+
+    // Progress ticking: every second updates the ViewModel's close-on-back
+    // position; every ten seconds a progress POST is made for VOD.
+    LaunchedEffect(session?.generation, currentKey) {
+        if (session == null) return@LaunchedEffect
+        while (isActive) {
+            delay(1000)
+            if (exo.playbackState == Player.STATE_READY || exo.isPlaying) {
+                val pos = exo.currentPosition.coerceAtLeast(0)
+                val dur = if (exo.duration > 0) exo.duration else 0L
+                resumeAt = pos
+                vm.updatePlaybackPosition(pos, dur)
+                if (!isLive && pos > 0) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport >= 10_000L) {
+                        lastReport = now
+                        vm.reportProgress(pos, dur)
+                    }
+                }
+            }
+        }
+    }
+
+    // Heartbeat so the admin sees what the TV is doing.
+    LaunchedEffect(session?.generation) {
+        if (session == null) return@LaunchedEffect
+        while (isActive) {
+            vm.sendHeartbeat()
+            delay(20_000L)
+        }
+    }
+
+    LaunchedEffect(hudVisible) {
+        if (isTv) runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(Unit) {
+        if (isTv) runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(p.ended, p.error) {
+        if (p.ended || p.error != null) { hudVisible = true; hudFocus = 0 }
+    }
+    LaunchedEffect(session?.generation) {
+        if (session != null && p.error == null && !p.ended) { hudVisible = false; hudFocus = 0 }
+    }
+    LaunchedEffect(isLive, media.id, session?.generation) {
+        if (isLive && session != null) {
+            showZapBanner = true
+            delay(3200)
+            showZapBanner = false
+        } else {
+            showZapBanner = false
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        if (p.error != null || p.ended) return
+        val max = if (exo.duration > 0) exo.duration else Long.MAX_VALUE
+        val target = (exo.currentPosition + deltaMs).coerceIn(0L, max)
+        exo.seekTo(target)
+        val label = if (deltaMs < 0) "-10 seconds" else "+10 seconds"
+        resumeAt = target
+        seekHint = label
+        vm.updatePlaybackPosition(target, if (exo.duration > 0) exo.duration else 0L)
+        scope.launch {
+            delay(850)
+            if (seekHint == label) seekHint = null
+        }
+    }
+
+    val actions: List<HudAction> = buildList {
+        when {
+            p.error != null -> {
+                add(HudAction("Try again", Icons.Filled.Refresh, primary = true) { vm.retryCurrentPlayback() })
+                add(HudAction("Back", Icons.Filled.Close) { vm.closePlayer() })
+            }
+            p.ended -> {
+                add(HudAction("Replay", Icons.Filled.PlayArrow, primary = true) { vm.replayCurrent() })
+                add(HudAction("Back", Icons.Filled.Close) { vm.closePlayer() })
+            }
+            isLive -> {
+                add(HudAction(if (favorite) "Favorited" else "Favorite", Icons.Filled.Favorite) { vm.toggleFavorite(media) })
+                if (p.previousLiveIndex != null) add(HudAction("Last channel") { vm.playLastChannel() })
+                add(HudAction("Close player", Icons.Filled.Close) { vm.closePlayer() })
+            }
+            else -> {
+                add(HudAction(if (isPlaying) "Pause" else "Play", if (isPlaying) null else Icons.Filled.PlayArrow, primary = true) {
+                    exo.playWhenReady = !exo.playWhenReady
+                })
+                add(HudAction("-10s") { seekBy(-10_000L) })
+                add(HudAction("+10s") { seekBy(10_000L) })
+                add(HudAction(if (favorite) "Favorited" else "Favorite", Icons.Filled.Favorite) { vm.toggleFavorite(media) })
+                add(HudAction("Close player", Icons.Filled.Close) { vm.closePlayer() })
+            }
+        }
+    }
+    val actionCount = actions.size
+    LaunchedEffect(actionCount) { if (hudFocus >= actionCount) hudFocus = 0 }
+
+    val subtitle = when {
+        isLive && p.liveQueue.isNotEmpty() && p.liveIndex >= 0 -> "Live TV · channel ${p.liveIndex + 1} of ${p.liveQueue.size}"
+        p.episodeLabel.isNotBlank() -> p.episodeLabel
+        else -> listOf(kindLabel(media.kind), media.year).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val native = event.nativeKeyEvent.keyCode
+                val normal = p.error == null && !p.ended && session != null && !loading
+
+                // Dedicated remote/media keys first.
+                if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP || native == android.view.KeyEvent.KEYCODE_CHANNEL_DOWN) {
+                    if (normal && isLive && !hudVisible) vm.zapLive(if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP) -1 else 1)
+                    return@onPreviewKeyEvent true
+                }
+                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || native == android.view.KeyEvent.KEYCODE_HEADSETHOOK) {
+                    if (normal) exo.playWhenReady = !exo.playWhenReady
+                    return@onPreviewKeyEvent true
+                }
+                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY) { if (normal) exo.playWhenReady = true; return@onPreviewKeyEvent true }
+                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE) { if (normal) exo.playWhenReady = false; return@onPreviewKeyEvent true }
+
+                val center = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                when {
+                    event.key == Key.DirectionLeft || event.key == Key.DirectionRight -> {
+                        val delta = if (event.key == Key.DirectionLeft) -1 else 1
+                        if (hudVisible) {
+                            if (actionCount > 0) hudFocus = (hudFocus + delta + actionCount) % actionCount
+                        } else if (!isLive && normal) {
+                            seekBy(delta * 10_000L)
+                        }
+                        true
+                    }
+                    event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
+                        val delta = if (event.key == Key.DirectionUp) -1 else 1
+                        if (!hudVisible && isLive && normal) vm.zapLive(delta)
+                        true
+                    }
+                    center -> {
+                        if (hudVisible) {
+                            actions.getOrNull(hudFocus)?.onClick?.invoke()
+                        } else if (normal) {
+                            hudVisible = true
+                            hudFocus = 0
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusRequester(focusRequester)
+            .focusable(),
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    player = exo
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    isFocusable = false
+                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                }
+            },
+            update = { it.player = exo },
+        )
+
+        if (!isTv) {
+            Box(
+                modifier = Modifier.matchParentSize().pointerInput(Unit) {
+                    detectTapGestures(onTap = { if (p.error == null && !p.ended && session != null) hudVisible = !hudVisible })
+                },
+            )
+        }
+
+        if (loading) {
+            Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.38f)), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = LoungeColors.Ember, strokeWidth = 3.dp, modifier = Modifier.size(38.dp))
+                    Text(
+                        when {
+                            p.loading && session != null -> "Trying another source…"
+                            isLive -> "Tuning in…"
+                            else -> "Starting…"
+                        },
+                        color = LoungeColors.Paper,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Text(
+                        "Checking the source. If it can't play, a clear error will appear.",
+                        color = LoungeColors.Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 300.dp),
+                    )
+                }
+            }
+        }
+
+        if (p.error != null) {
+            Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).clip(RoundedCornerShape(18.dp)).background(LoungeColors.Surface).border(1.dp, LoungeColors.Line, RoundedCornerShape(18.dp)).padding(horizontal = 28.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Can't play this right now", color = LoungeColors.Paper, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                    Text(p.error, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                    RemoteHint(if (isTv) "Move left or right, then press OK. Back closes the player." else "Choose an action below.")
+                }
+            }
+        } else if (p.ended) {
+            Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).clip(RoundedCornerShape(18.dp)).background(LoungeColors.Surface).border(1.dp, LoungeColors.Line, RoundedCornerShape(18.dp)).padding(horizontal = 28.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(if (isLive) "Stream ended" else "Finished", color = LoungeColors.Paper, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                    Text(if (isSeriesLast(p, isLive)) "You've reached the end of what's on this shelf." else if (isLive) "The channel stopped broadcasting. Replay tries it again." else "Play it again, or head back to the shelves.", color = LoungeColors.Muted, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                    RemoteHint(if (isTv) "Move left or right, then press OK." else "Choose an action below.")
+                }
+            }
+        }
+
+        if (hudVisible) {
+            Column(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().background(Color.Black.copy(alpha = 0.62f)).statusBarsPadding().padding(horizontal = if (isTv) 36.dp else 18.dp, vertical = if (isTv) 20.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(media.title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (isLive) {
+                        Row(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(LoungeColors.Ember).padding(horizontal = 9.dp, vertical = 3.dp)) {
+                            Text("LIVE", color = LoungeColors.EmberOn, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (subtitle.isNotBlank()) Text(subtitle, color = LoungeColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        } else if (isLive && showZapBanner && !loading) {
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = if (isTv) 34.dp else 14.dp, top = if (isTv) 24.dp else 14.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(LoungeColors.Ember).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("LIVE", color = LoungeColors.EmberOn, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+                Text(media.title, color = LoungeColors.Paper, style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        if (seekHint != null && p.error == null && !p.ended) {
+            Box(modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.75f)).padding(horizontal = 22.dp, vertical = 12.dp)) {
+                Text(seekHint ?: "", color = LoungeColors.Paper, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+
+        if (hudVisible && actions.isNotEmpty()) {
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = if (isTv) 32.dp else 12.dp, vertical = if (isTv) 26.dp else 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                actions.forEachIndexed { index, action ->
+                    HudActionButton(action = action, selected = isTv && index == hudFocus, isTv = isTv)
+                }
+            }
+        }
+    }
+}
+
+private fun isSeriesLast(p: PlayerUi, isLive: Boolean): Boolean {
+    if (isLive) return false
+    return p.media.kind == "series" && p.episodeIndex >= 0 && p.episodeIndex + 1 >= p.episodeQueue.size
+}

@@ -1,0 +1,15 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="lounge.news" tvg-name="Lounge News" tvg-logo="http://127.0.0.1:8090/logo.svg" group-title="News",Lounge News
+http://127.0.0.1:8090/live/live.m3u8
+#EXTINF:-1 tvg-id="test.pattern" tvg-name="Test Pattern" tvg-logo="http://127.0.0.1:8090/logo.svg" group-title="Live",Test Pattern
+http://127.0.0.1:8090/live/live.m3u8?channel=2
+#EXTINF:-1 tvg-name="The Long Afternoon (2024)" tvg-logo="http://127.0.0.1:8090/poster.svg" group-title="Movies",The Long Afternoon (2024)
+http://127.0.0.1:8090/movie.mp4
+#EXTINF:-1 tvg-name="Short Sample (2023)" tvg-logo="http://127.0.0.1:8090/poster.svg" group-title="Movies",Short Sample (2023)
+http://127.0.0.1:8090/movie.mp4?movie=2
+#EXTINF:-1 tvg-name="Broken Movie (2020)" tvg-logo="http://127.0.0.1:8090/poster.svg" group-title="Movies",Broken Movie (2020)
+http://127.0.0.1:8090/missing.mp4
+#EXTINF:-1 tvg-name="Night Garden S01E01" tvg-logo="http://127.0.0.1:8090/poster.svg" group-title="Series",Night Garden S01E01
+http://127.0.0.1:8090/movie.mp4?series=ng1
+#EXTINF:-1 tvg-name="Night Garden S01E02" tvg-logo="http://127.0.0.1:8090/poster.svg" group-title="Series",Night Garden S01E02
+http://127.0.0.1:8090/movie.mp4?series=ng2

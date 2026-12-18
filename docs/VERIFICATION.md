@@ -1,0 +1,77 @@
+# Verification log
+
+Date: 2026-12-18 (Africa/Johannesburg). Environment: Windows, Go 1.27.5, JDK 17.0.18, Android SDK platform 36, build-tools 36, Gradle 8.14.3, Android emulator API 35 (Pixel 8 profile), Microsoft Edge headless, ffmpeg/ffprobe 9.1.
+
+## Follow-up pass (same day, after phone/server were linked)
+
+1. **Tests accessible beyond the Test page.**
+   - Added job scopes `provider_live`, `provider_sample`, `provider_item` in `backend/internal/server/tests.go`; `provider_sample` now picks one movie + one series (import order) rather than the first two alphabetically.
+   - Admin: Test button + Quick/Deep chooser on every imported Provider card; Test button + Quick/Deep chooser on every Library row. Queuing fetches tester status and warns when no tester PC is online; job detail shows a persistent waiting note while pending.
+   - Verified with continuous `lounge-tester.exe` (not `--once`) on a clean verification DB: job #1 `provider_live quick` = 2/2 ok (2 live); job #2 `provider_sample deep` = 2/2 ok (one movie The Long Afternoon + series Night Garden S01E01, 12.0 s decoded each); job #5 rerun after sampling change = same one movie + one series; job #3 `provider_item` on Broken Movie = failed with provider 404; job #4 `provider_item` series = Night Garden S01E01 ok. The tester claimed four successive jobs without restarting.
+2. **Player no longer hangs on a bad stream.**
+   - Root cause found on emulator: `resolvePlayer` cleared `retriedSameAttempt` after every successful play-link resolution, so each ExoPlayer error restarted the same attempt forever (events every ~4 s, blank screen, no error card). Fixed by keeping the retry marker until the source attempt changes.
+   - Added a loading overlay for the gap between link resolution and first rendered frame, an 18 s first-frame watchdog, a 15 s buffering watchdog, readable error reasons, and a clear “Can't play this right now” card with Try again / Back.
+   - Emulator verification (updated APK, fixture Broken Movie clicked directly from Home): loading spinner shown, error card appeared after bounded retries with “The provider rejected the stream link. Try again or choose something else.”; event count stopped at bounded attempts. Screenshots: `emulator-player-loading.png`, `emulator-player-error.png`.
+3. **Home click behavior.**
+   - Home shelf preview cards and Favorites now call `playCollectionCard` / `playCardDirect`: movies start/resume directly, live starts with shelf queue, series starts the next unfinished episode; See all still opens the collection. Collection grids play movies directly and keep series on the episode picker.
+   - Emulator: tapping Broken Movie from Home opened the player (not the collection); tapping Lounge News from Home decoded the live test pattern directly. See All unchanged.
+4. **Thumbnails.**
+   - Real providers are all M3U: two Xtream `get.php?type=m3u` playlists (bare, no `tvg-logo`) and one plain HLS list. DB inspection showed 0/168k provider items with any artwork.
+   - Added on-demand artwork enrichment (`connectors.FetchM3UArtwork`, background backfill for curated titles only) that derives Xtream API credentials from `get.php?...`, fetches live icons/VOD info/series covers and updates provider_items; relative image URLs are resolved; curated art refreshes and catalog version bumps. Dynamic artwork fallback was also added to app manifest/collection/me queries.
+   - Real server restart on the existing database (preserved in `dist/windows/lounge.db`) filled artwork for 6 curated items (5 live channel logos + the Die Hard poster); the one remaining item is from the plain playlist provider that supplies no image files. Real phone screenshot `phone-home.png` shows the logos and poster; channel logos now use Fit instead of cropping. Added Coil SVG decoder and rebuilt/installed the APK.
+5. **Housekeeping.**
+   - Real server was rebuilt and restarted from `dist/windows` against the existing DB; admin static files are embedded so a browser refresh is required to see UI changes.
+   - The current real catalog DB is ~900 MB including WAL because of three full M3U imports (168k provider items / ~795k streams). [THIN-SERVER.md](THIN-SERVER.md) records the plan for moving catalog browsing/scans to the admin PC/phone while keeping only curated shelves on the VPS.
+
+
+## Automated checks
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Go formatting / vet | `gofmt -w ./cmd ./internal; go vet ./...` | Pass |
+| Go unit tests | `go test ./...` | Pass: `internal/connectors` (M3U parse/classify/grouping, M3U resolve headers, Stalker link extraction), `internal/store` (migration, seeding, version bump, reopen) |
+| Admin JS syntax | `node --check admin.js`, `node --check admin-more.js` | Pass |
+| Admin SPA in real browser | `scripts/admin_smoke.mjs` against local backend via headless Edge | Pass: Overview, Providers, Library, Collection detail, Tests, Devices, Add-titles picker all rendered; zero runtime exceptions / console errors |
+| Android build | `android/gradlew.bat :app:assembleDebug` | Pass, APK ≈ 14 MB |
+| Android lint/build with edge-to-edge insets and playback fixes | rebuilt after insets + session/fallback handling | Pass |
+
+## Manual/API checks against the local backend
+
+1. **Admin auth:** seeded via `LOUNGE_ADMIN_PASSWORD`; login cookie + `X-Lounge-Admin: 1` accepted; status/authenticated works.
+2. **M3U import:** imported `fixtures/sample.m3u` (served at `http://127.0.0.1:8090/sample.m3u`): result `live=2, movies=3, series=1, episodes=2, streams=7`. `Night Garden S01E01/E02` grouped into one series. Broken Movie intentionally kept a direct URL to `/missing.mp4`.
+3. **Curation:** created Live/Movies/Series collections; added one live channel from each provider item; attached a second provider item as a backup source to `Lounge News` (2 sources displayed); added three movies and the series; reordering and source reordering endpoints exercised indirectly via the SPA smoke pass. Bulk add test: `POST /api/admin/collections/{id}/items/bulk` with provider=1, category=Movies matched 3, added 3, failed 0; the temporary test collection was then deleted. The admin SPA loaded the filled Collection detail and Add-titles picker with zero runtime exceptions.
+4. **Pairing + app API:** emulator pairing code `4AJCW5` approved as profile `Me`; poll returned a 64-hex device token. Manifest returned v12, 3 collections with expected previews. Series media returned 1 season / 2 episodes. `POST /api/app/play` resolved a live direct URL, and series episode 2 resolved its direct URL. Progress POST (42 s / 120 s) appeared in `GET /api/app/me` as Continue Watching with `S01 E02`; favorite POST showed The Long Afternoon in favorites; heartbeat appeared in dashboard “On the TV right now” as `Night Garden · S01 E02`.
+5. **Admin API integration:** provider import runs async; status moves `never → running → ok`; provider counts and error capture (initially hit a fixture 404 before the playlist file was in the media directory, and it surfaced correctly in the UI). Collection detail initially exposed a scan bug (caught and fixed); this run reflects the fixed query.
+6. **Tester queue:**
+   - Tester created in admin; token saved only in local `.data` (not shipped).
+   - Job #1 `live_all` + `quick` (3 live sources incl. backup): all `ok`; `[ok] ... startup ~90–104 ms, decoded 3.0/3.0 s, 640×360 h264, audio aac`.
+   - Job #2 `vod_sample` + `deep` (2 sources: movie + first episode of series, because the sample caps at two curated titles per provider): both `ok`, 12.0/12.0 s decoded, audio aac, ~710 kbps.
+   - Job #3 `source` + `quick` against the deliberately broken movie: `failed`, result carried ffprobe’s `Server returned 404 Not Found`.
+   - Job state transitions observed: `pending → running → done`; counts per status reported correctly; tester identity `Dev PC` recorded.
+7. **Local fixture media:** generated HLS (7 × 4 s TS segments) and 14 s MP4 via ffmpeg; served with `cmd/devmedia`; direct playback via Media3 succeeded.
+
+## Android emulator run (API 35, phone profile)
+
+APK installed with `adb install -r`; run against local backend via `http://10.0.2.2:8080`; fixture streams reached through `adb reverse tcp:8090 tcp:8090`.
+
+- Setup screen rendered and accepted a typed backend address; `ImeAction.Go` submitted pairing.
+- Pairing screen displayed code `4AJCW5`, device name, and waiting spinner; after admin approval the app received its token and loaded Home without restarting.
+- Home rendered profile `Me`, Live TV / Movie Night / Series rows, 2/3/1 titles, See-all cards; placeholder initials shown for fixture artwork because its URLs pointed at the emulator’s `127.0.0.1:8090` only after `adb reverse` (poster URLs were not requested in these screenshots).
+- Live TV collection rendered two channel tiles; tapping `Lounge News` opened the player and decoded the HLS test pattern.
+- Tapping the video showed the player HUD: top scrim with title, LIVE pill, “channel 1 of 2”, Favorite and Close player actions; `Back` handling compiled and used through BackHandler.
+- Android 15 edge-to-edge overlap found during the first screenshot (status bar overlapped the Home refresh/settings buttons); fixed with status/nav bar padding and verified on the next screenshot.
+- **Not run on a physical Mi Box or with a real TV remote.** TV-only paths (D-pad key handler for channel zap/seek/HUD actions, Leanback launcher banner, 2-column/5-column grids) are compiled and code-reviewed but need the hardware pass.
+
+Screenshots captured from the emulator are in `docs/screens/`: `emulator-setup.png`, `emulator-pairing.png`, `emulator-home.png`, `emulator-live-collection.png`, `emulator-player-live.png`, `emulator-player-hud.png`.
+
+Admin screenshots from the headless Edge smoke pass: `admin-overview.png`, `admin-providers.png`, `admin-library.png`, `admin-collection-detail.png`, `admin-tests.png`, `admin-devices.png`, `admin-picker.png`.
+
+## Not yet verified (deliberately deferred)
+
+- Real Xtream Codes account import/playback. Code paths: live/VOD/series metadata, `get_series_info` episodes, direct URL construction; no live account used.
+- Real MAG/Stalker portal. Handshake/get_profile, get_all_channels with ordered-list fallback, VOD/series category lists, season/episode retrieval and `create_link` resolution are implemented; a real portal must confirm handshake quirks, ID formats and link handling. In particular, port/geo behaviour from the German VPS is untested.
+- Real provider stream codecs beyond H.264/AAC (HEVC, AC-3, etc.) on Mi Box.
+- HTTPS reverse-proxy insertion on the existing VPS; scripts/docs are prepared but no remote changes were made.
+- Session expiry UX on the TV (401 sign-out path compiled, not exercised on hardware).
+- Very large catalogs (thousands of series): Xtream/MAG episode fetch is lazy per series when first added; bulk-adding hundreds of series may take a while and was only exercised with one fixture series.
+- Release signing (debug APK is suitable for household sideload; configure your keystore before wider distribution).
