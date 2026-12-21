@@ -106,6 +106,24 @@ private fun HudActionButton(action: HudAction, selected: Boolean, isTv: Boolean)
     }
 }
 
+/**
+ * One LibVLC instance for the whole process. Creating/releasing it on every
+ * player-screen entry forces a full native init (library load + plugin scan)
+ * each time — very slow on low-end TVs and a crash risk when raced with
+ * playback teardown. MediaPlayer instances are still created per screen.
+ */
+private object VlcLibHolder {
+    @Volatile
+    private var lib: LibVLC? = null
+
+    fun get(context: android.content.Context): LibVLC {
+        lib?.let { return it }
+        return synchronized(this) {
+            lib ?: LibVLC(context.applicationContext, mutableListOf("--network-caching=2000", "--no-stats")).also { lib = it }
+        }
+    }
+}
+
 @Composable
 fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     val p = vm.player ?: return
@@ -116,11 +134,8 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     // libVLC (FFmpeg-based) decodes MP2 / AC3 / E-AC3 audio in software on
     // every device. ExoPlayer alone relies on hardware audio decoders that
     // many TVs/phones lack for those codecs, which plays silent audio.
-    val libVlc = remember(context) {
-        LibVLC(context, mutableListOf("--network-caching=4000", "--no-stats"))
-    }
+    val libVlc = remember(context) { VlcLibHolder.get(context) }
     val vlcPlayer = remember(libVlc) { MediaPlayer(libVlc) }
-    val videoLayout = remember { mutableStateOf<VLCVideoLayout?>(null) }
 
     var hudVisible by remember { mutableStateOf(false) }
     var hudFocus by remember { mutableStateOf(0) }
@@ -136,6 +151,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     var pendingStartAt by remember { mutableStateOf(0L) }
     var lastAdvancePos by remember { mutableStateOf(-1L) }
     var lastAdvanceAt by remember { mutableStateOf(0L) }
+    var disposed by remember { mutableStateOf(false) }
 
     val media = p.media
     val isLive = media.kind == "live"
@@ -160,67 +176,76 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     }
 
     DisposableEffect(vlcPlayer) {
+        // Events arrive on VLC's own thread, including possibly after this
+        // screen is disposed and the player released. Guard everything: any
+        // exception escaping this callback kills the whole process.
         val listener = MediaPlayer.EventListener { event ->
-            when (event.type) {
-                MediaPlayer.Event.Playing -> {
-                    isPlaying = true
-                    isBuffering = false
-                }
-                MediaPlayer.Event.Paused -> {
-                    isPlaying = false
-                    if (hasFirstFrame) {
-                        val pos = vlcPlayer.time.coerceAtLeast(0)
-                        val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
-                        resumeAt = pos
-                        vm.updatePlaybackPosition(pos, dur)
-                        vm.reportProgress(pos, dur)
+            if (!disposed) {
+                try {
+                    when (event.type) {
+                        MediaPlayer.Event.Playing -> {
+                            isPlaying = true
+                            isBuffering = false
+                        }
+                        MediaPlayer.Event.Paused -> {
+                            isPlaying = false
+                            if (hasFirstFrame) {
+                                val pos = runCatching { vlcPlayer.time }.getOrDefault(0L).coerceAtLeast(0)
+                                val dur = runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: 0L
+                                resumeAt = pos
+                                vm.updatePlaybackPosition(pos, dur)
+                                vm.reportProgress(pos, dur)
+                            }
+                        }
+                        MediaPlayer.Event.Stopped -> {
+                            isPlaying = false
+                        }
+                        MediaPlayer.Event.Buffering -> {
+                            isBuffering = true
+                        }
+                        MediaPlayer.Event.Vout -> {
+                            hasFirstFrame = true
+                            isBuffering = false
+                            if (pendingStartAt > 0) {
+                                runCatching { vlcPlayer.time = pendingStartAt }
+                                pendingStartAt = 0
+                            }
+                        }
+                        MediaPlayer.Event.EndReached -> {
+                            val cur = vm.player
+                            if (cur != null && !(cur.loading && cur.session == null)) {
+                                val dur = runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: 0L
+                                vm.reportProgress(dur, dur)
+                                vm.onPlaybackEnded()
+                            }
+                        }
+                        MediaPlayer.Event.EncounteredError -> {
+                            val cur = vm.player
+                            if (cur != null && !(cur.loading && cur.session == null)) {
+                                isBuffering = false
+                                vm.onPlaybackError("stream could not be played")
+                            }
+                        }
                     }
-                }
-                MediaPlayer.Event.Stopped -> {
-                    isPlaying = false
-                }
-                MediaPlayer.Event.Buffering -> {
-                    isBuffering = true
-                }
-                MediaPlayer.Event.Vout -> {
-                    hasFirstFrame = true
-                    isBuffering = false
-                    if (pendingStartAt > 0) {
-                        runCatching { vlcPlayer.time = pendingStartAt }
-                        pendingStartAt = 0
-                    }
-                }
-                MediaPlayer.Event.EndReached -> {
-                    val cur = vm.player
-                    if (cur != null && !(cur.loading && cur.session == null)) {
-                        val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
-                        vm.reportProgress(dur, dur)
-                        vm.onPlaybackEnded()
-                    }
-                }
-                MediaPlayer.Event.EncounteredError -> {
-                    val cur = vm.player
-                    if (cur != null && !(cur.loading && cur.session == null)) {
-                        isBuffering = false
-                        vm.onPlaybackError("stream could not be played")
-                    }
+                } catch (_: Exception) {
+                    // Never let a callback exception escape and kill the app.
                 }
             }
         }
         vlcPlayer.setEventListener(listener)
         onDispose {
+            disposed = true
             vlcPlayer.setEventListener(null)
             runCatching { vlcPlayer.stop() }
             vlcPlayer.release()
-            libVlc.release()
+            // NOTE: libVlc intentionally NOT released — VlcLibHolder reuses
+            // it for the next player screen (re-init is slow and racy).
         }
     }
 
-    // Starting a new attempt (including a same-attempt refresh or fallback)
-    // stops the old stream while loading so its audio never runs underneath.
-    LaunchedEffect(p.loading, p.playbackId) {
-        if (p.loading) runCatching { vlcPlayer.stop() }
-    }
+    // NOTE: no stop() here on loading — assigning a new Media in the prepare
+    // effect below stops the previous input itself. An explicit stop() here
+    // plus another in prepare made every zap wait for two input teardowns.
 
     // Prepare a fresh media source whenever the backend resolves a new session
     // generation (first attempt, same-attempt refresh, or the next backup source).
@@ -236,21 +261,24 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         pendingStartAt = startAt
         lastAdvancePos = -1L
         lastAdvanceAt = 0L
-        runCatching { vlcPlayer.stop() }
-        videoLayout.value?.let { layout -> runCatching { vlcPlayer.attachViews(layout, null, false, false) } }
-        val media = Media(libVlc, Uri.parse(info.url))
-        media.addOption(":network-caching=4000")
-        media.addOption(":http-reconnect=1")
-        headers.forEach { (key, value) ->
-            if (value.isBlank()) return@forEach
-            when {
-                key.equals("User-Agent", ignoreCase = true) -> media.addOption(":http-user-agent=$value")
-                key.equals("Referer", ignoreCase = true) -> media.addOption(":http-referer=$value")
-                key.equals("Cookie", ignoreCase = true) -> media.addOption(":cookies=$value")
+        try {
+            val media = Media(libVlc, Uri.parse(info.url))
+            media.addOption(":network-caching=2000")
+            media.addOption(":http-reconnect=1")
+            headers.forEach { (key, value) ->
+                if (value.isBlank()) return@forEach
+                when {
+                    key.equals("User-Agent", ignoreCase = true) -> media.addOption(":http-user-agent=$value")
+                    key.equals("Referer", ignoreCase = true) -> media.addOption(":http-referer=$value")
+                    key.equals("Cookie", ignoreCase = true) -> media.addOption(":cookies=$value")
+                }
             }
+            vlcPlayer.media = media
+            vlcPlayer.play()
+        } catch (_: Exception) {
+            vm.onPlaybackError("player start failed")
+            return@LaunchedEffect
         }
-        vlcPlayer.media = media
-        vlcPlayer.play()
         if (startAt > 0) runCatching { vlcPlayer.time = startAt }
         activePlaybackId = p.playbackId
         resumeAt = startAt
@@ -278,9 +306,9 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         if (session == null) return@LaunchedEffect
         while (isActive) {
             delay(1000)
-            if (vlcPlayer.isPlaying || hasFirstFrame) {
-                val pos = vlcPlayer.time.coerceAtLeast(0)
-                val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
+            if (runCatching { vlcPlayer.isPlaying }.getOrDefault(false) || hasFirstFrame) {
+                val pos = runCatching { vlcPlayer.time }.getOrDefault(0L).coerceAtLeast(0)
+                val dur = runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: 0L
                 resumeAt = pos
                 vm.updatePlaybackPosition(pos, dur)
                 // Position-based stall detection: healthy playback advances
@@ -355,14 +383,14 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
 
     fun seekBy(deltaMs: Long) {
         if (p.error != null || p.ended) return
-        val cur = vlcPlayer.time.coerceAtLeast(0)
-        val max = vlcPlayer.length.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val cur = runCatching { vlcPlayer.time }.getOrDefault(0L).coerceAtLeast(0)
+        val max = runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: Long.MAX_VALUE
         val target = (cur + deltaMs).coerceIn(0L, max)
         runCatching { vlcPlayer.time = target }
         val label = if (deltaMs < 0) "-10 seconds" else "+10 seconds"
         resumeAt = target
         seekHint = label
-        vm.updatePlaybackPosition(target, vlcPlayer.length.takeIf { it > 0 } ?: 0L)
+        vm.updatePlaybackPosition(target, runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: 0L)
         scope.launch {
             delay(850)
             if (seekHint == label) seekHint = null
@@ -470,12 +498,12 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
             factory = { ctx ->
                 VLCVideoLayout(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
-                    videoLayout.value = this
+                    // Attach exactly once, when the surface is created.
+                    // (Previously this ran in `update` on every recomposition,
+                    // churning the video surface constantly during playback
+                    // and zaps — stutter, long first-frame delays, crashes.)
+                    runCatching { vlcPlayer.attachViews(this, null, false, false) }
                 }
-            },
-            update = { layout ->
-                videoLayout.value = layout
-                runCatching { vlcPlayer.attachViews(layout, null, false, false) }
             },
         )
 
