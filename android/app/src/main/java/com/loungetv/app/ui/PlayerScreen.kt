@@ -134,6 +134,8 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     var hasFirstFrame by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var pendingStartAt by remember { mutableStateOf(0L) }
+    var lastAdvancePos by remember { mutableStateOf(-1L) }
+    var lastAdvanceAt by remember { mutableStateOf(0L) }
 
     val media = p.media
     val isLive = media.kind == "live"
@@ -232,6 +234,8 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         isBuffering = false
         isPlaying = false
         pendingStartAt = startAt
+        lastAdvancePos = -1L
+        lastAdvanceAt = 0L
         runCatching { vlcPlayer.stop() }
         videoLayout.value?.let { layout -> runCatching { vlcPlayer.attachViews(layout, null, false, false) } }
         val media = Media(libVlc, Uri.parse(info.url))
@@ -253,23 +257,17 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         vm.updatePlaybackPosition(startAt, 0)
     }
 
-    // Watchdogs: never leave a black screen behind an endless spinner. A
-    // source that shows no first picture within 18s, or stalls mid-stream for
-    // 15s, is reported through the normal retry/fallback/error path.
+    // Watchdog: never leave a black screen behind an endless spinner. A source
+    // that shows no first picture within 18s goes through the normal
+    // retry/fallback/error path. Mid-stream stalls are detected in the
+    // progress loop below by *position not advancing* — VLC Buffering events
+    // fire during healthy live playback too and must not be trusted alone.
     LaunchedEffect(session?.generation, p.loading, p.error, p.ended, hasFirstFrame) {
         val s = session ?: return@LaunchedEffect
         if (p.loading || p.error != null || p.ended || hasFirstFrame) return@LaunchedEffect
         delay(18_000)
         if (!hasFirstFrame && session?.generation == s.generation && !p.ended && p.error == null && !p.loading) {
             vm.onPlaybackError("stream did not start in time")
-        }
-    }
-    LaunchedEffect(session?.generation, p.loading, p.error, p.ended, hasFirstFrame, isBuffering) {
-        val s = session ?: return@LaunchedEffect
-        if (p.loading || p.error != null || p.ended || !hasFirstFrame || !isBuffering) return@LaunchedEffect
-        delay(15_000)
-        if (hasFirstFrame && isBuffering && session?.generation == s.generation && !p.ended && p.error == null && !p.loading) {
-            vm.onPlaybackError("stream stalled while buffering")
         }
     }
 
@@ -284,6 +282,20 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
                 resumeAt = pos
                 vm.updatePlaybackPosition(pos, dur)
+                // Position-based stall detection: healthy playback advances
+                // the position every tick; a frozen position while the player
+                // claims to be playing for 20s means a real stall.
+                val nowMs = System.currentTimeMillis()
+                if (pos > lastAdvancePos) {
+                    lastAdvancePos = pos
+                    lastAdvanceAt = nowMs
+                    isBuffering = false
+                } else if (isPlaying && hasFirstFrame && p.error == null && !p.ended && !p.loading &&
+                    lastAdvanceAt > 0 && nowMs - lastAdvanceAt > 20_000
+                ) {
+                    vm.onPlaybackError("stream stalled while buffering")
+                    return@LaunchedEffect
+                }
                 if (!isLive && pos > 0) {
                     val now = System.currentTimeMillis()
                     if (now - lastReport >= 10_000L) {
@@ -319,6 +331,11 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     }
     LaunchedEffect(p.ended, p.error) {
         if (p.ended || p.error != null) { hudVisible = true; hudFocus = 0 }
+    }
+    // When the error card is up, actually stop playback — never leave video
+    // running underneath it.
+    LaunchedEffect(p.error) {
+        if (p.error != null) runCatching { vlcPlayer.stop() }
     }
     LaunchedEffect(session?.generation) {
         if (session != null && p.error == null && !p.ended) { hudVisible = false; hudFocus = 0 }

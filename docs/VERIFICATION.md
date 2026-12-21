@@ -113,3 +113,10 @@ Not re-verified in this pass: real Xtream/MAG accounts over the network (mock-se
 - Verified on the connected TV: auto-start resumed channel 3 (immediate Loading banner), Up zapped to channel 4 (E-AC3) playing with VLC logs and no decoder errors. On the phone: B4U Movies (MP2) playing under VLC with an active AudioTrack for com.loungetv.app.
 - StarShare APK (92 MB, from TV /sdcard/Download) installed on the TV after freeing its downloaded copy (PC copy kept in backend/.run, ignored by git) and trimming caches; TV storage is tight (~355 MB free afterwards) - worth a cleanup on that box.
 - VPS profile fix included: phone device was assigned to Granny on the VPS; moved to Me (profile_id 2), backup at /data/lounge-before-profile-fix.db in the container. TV remains Granny.
+
+## False stall-error fix (2026-12-21, later)
+
+- Symptom: live channels played, then showed "Trying another source..." and finally the can't-play card while video continued underneath.
+- Cause: the mid-stream stall watchdog trusted VLC Buffering events, which fire during healthy live playback and never reliably clear (no Playing/Vout refires), so it false-fired ~15s after buffering started; the retry restarted playback, the cycle repeated, retries exhausted, and the error card appeared while the restarted stream kept playing because nothing stopped the player in the error state.
+- Fix (v0.2.6): stall detection is now position-based in the 1s progress loop (playing + first frame + position frozen for 20s), the buffering flag clears whenever position advances, and an effect stops the player whenever the error state is shown. First-frame 18s watchdog unchanged.
+- Phone updated to v0.2.6 (arm64 split). TV update pending storage: the 32-bit Mi TV has ~335 MB free (93% used; largest apps StarShare 93 MB, GPTR TV 89 MB, Vyse TV 86 MB) and the installer needs more headroom. User chose to free space manually; install of app-armeabi-v7a-debug.apk to be retried after.
