@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.loungetv.app.ui
 
 import androidx.activity.compose.BackHandler
@@ -53,15 +51,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.PlayerView
+import android.net.Uri
 import coil.compose.AsyncImage
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import com.loungetv.app.LoungeViewModel
 import com.loungetv.app.PlayerUi
 import kotlinx.coroutines.delay
@@ -118,7 +113,14 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    val exo = remember { ExoPlayer.Builder(context).build() }
+    // libVLC (FFmpeg-based) decodes MP2 / AC3 / E-AC3 audio in software on
+    // every device. ExoPlayer alone relies on hardware audio decoders that
+    // many TVs/phones lack for those codecs, which plays silent audio.
+    val libVlc = remember(context) {
+        LibVLC(context, mutableListOf("--network-caching=1500", "--no-stats"))
+    }
+    val vlcPlayer = remember(libVlc) { MediaPlayer(libVlc) }
+    val videoLayout = remember { mutableStateOf<VLCVideoLayout?>(null) }
 
     var hudVisible by remember { mutableStateOf(false) }
     var hudFocus by remember { mutableStateOf(0) }
@@ -131,6 +133,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     var lastReport by remember { mutableStateOf(0L) }
     var hasFirstFrame by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
+    var pendingStartAt by remember { mutableStateOf(0L) }
 
     val media = p.media
     val isLive = media.kind == "live"
@@ -154,49 +157,67 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         if (hudVisible && p.error == null && !p.ended) hudVisible = false else vm.closePlayer()
     }
 
-    DisposableEffect(exo) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-                if (!playing && exo.playbackState == Player.STATE_READY) {
-                    val pos = exo.currentPosition.coerceAtLeast(0)
-                    val dur = if (exo.duration > 0) exo.duration else 0L
-                    resumeAt = pos
-                    vm.updatePlaybackPosition(pos, dur)
-                    vm.reportProgress(pos, dur)
+    DisposableEffect(vlcPlayer) {
+        val listener = MediaPlayer.EventListener { event ->
+            when (event.type) {
+                MediaPlayer.Event.Playing -> {
+                    isPlaying = true
+                    isBuffering = false
                 }
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED) {
-                    val dur = if (exo.duration > 0) exo.duration else 0L
-                    vm.reportProgress(dur, dur)
-                    vm.onPlaybackEnded()
+                MediaPlayer.Event.Paused -> {
+                    isPlaying = false
+                    if (hasFirstFrame) {
+                        val pos = vlcPlayer.time.coerceAtLeast(0)
+                        val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
+                        resumeAt = pos
+                        vm.updatePlaybackPosition(pos, dur)
+                        vm.reportProgress(pos, dur)
+                    }
                 }
-            }
-
-            override fun onRenderedFirstFrame() {
-                hasFirstFrame = true
-                isBuffering = false
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                vm.onPlaybackError(error.errorCodeName + (error.message?.let { ": $it" } ?: ""))
+                MediaPlayer.Event.Stopped -> {
+                    isPlaying = false
+                }
+                MediaPlayer.Event.Buffering -> {
+                    isBuffering = true
+                }
+                MediaPlayer.Event.Vout -> {
+                    hasFirstFrame = true
+                    isBuffering = false
+                    if (pendingStartAt > 0) {
+                        runCatching { vlcPlayer.time = pendingStartAt }
+                        pendingStartAt = 0
+                    }
+                }
+                MediaPlayer.Event.EndReached -> {
+                    val cur = vm.player
+                    if (cur != null && !(cur.loading && cur.session == null)) {
+                        val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
+                        vm.reportProgress(dur, dur)
+                        vm.onPlaybackEnded()
+                    }
+                }
+                MediaPlayer.Event.EncounteredError -> {
+                    val cur = vm.player
+                    if (cur != null && !(cur.loading && cur.session == null)) {
+                        isBuffering = false
+                        vm.onPlaybackError("stream could not be played")
+                    }
+                }
             }
         }
-        exo.addListener(listener)
+        vlcPlayer.setEventListener(listener)
         onDispose {
-            exo.removeListener(listener)
-            exo.release()
+            vlcPlayer.setEventListener(null)
+            runCatching { vlcPlayer.stop() }
+            vlcPlayer.release()
+            libVlc.release()
         }
     }
 
     // Starting a new attempt (including a same-attempt refresh or fallback)
     // stops the old stream while loading so its audio never runs underneath.
     LaunchedEffect(p.loading, p.playbackId) {
-        if (p.loading) runCatching { exo.stop() }
+        if (p.loading) runCatching { vlcPlayer.stop() }
     }
 
     // Prepare a fresh media source whenever the backend resolves a new session
@@ -207,25 +228,25 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         val newPlayback = activePlaybackId != p.playbackId
         val startAt = if (newPlayback) p.startPositionMs.coerceAtLeast(0) else resumeAt.coerceAtLeast(0)
         val headers = info.headers
-        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-        val rest = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(12_000)
-            .setDefaultRequestProperties(rest)
-        if (!ua.isNullOrBlank()) http.setUserAgent(ua)
-        val item = MediaItem.Builder()
-            .setUri(info.url)
-            .apply { if (info.url.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8) }
-            .build()
-        val source = DefaultMediaSourceFactory(http).createMediaSource(item)
         hasFirstFrame = false
         isBuffering = false
-        exo.setMediaSource(source)
-        exo.prepare()
-        if (startAt > 0) exo.seekTo(startAt)
-        exo.playWhenReady = true
+        isPlaying = false
+        pendingStartAt = startAt
+        runCatching { vlcPlayer.stop() }
+        videoLayout.value?.let { layout -> runCatching { vlcPlayer.attachViews(layout, null, false, false) } }
+        val media = Media(libVlc, Uri.parse(info.url))
+        media.addOption(":network-caching=1500")
+        headers.forEach { (key, value) ->
+            if (value.isBlank()) return@forEach
+            when {
+                key.equals("User-Agent", ignoreCase = true) -> media.addOption(":http-user-agent=$value")
+                key.equals("Referer", ignoreCase = true) -> media.addOption(":http-referer=$value")
+                key.equals("Cookie", ignoreCase = true) -> media.addOption(":cookies=$value")
+            }
+        }
+        vlcPlayer.media = media
+        vlcPlayer.play()
+        if (startAt > 0) runCatching { vlcPlayer.time = startAt }
         activePlaybackId = p.playbackId
         resumeAt = startAt
         lastReport = 0L
@@ -258,9 +279,9 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         if (session == null) return@LaunchedEffect
         while (isActive) {
             delay(1000)
-            if (exo.playbackState == Player.STATE_READY || exo.isPlaying) {
-                val pos = exo.currentPosition.coerceAtLeast(0)
-                val dur = if (exo.duration > 0) exo.duration else 0L
+            if (vlcPlayer.isPlaying || hasFirstFrame) {
+                val pos = vlcPlayer.time.coerceAtLeast(0)
+                val dur = vlcPlayer.length.takeIf { it > 0 } ?: 0L
                 resumeAt = pos
                 vm.updatePlaybackPosition(pos, dur)
                 if (!isLive && pos > 0) {
@@ -316,13 +337,14 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
 
     fun seekBy(deltaMs: Long) {
         if (p.error != null || p.ended) return
-        val max = if (exo.duration > 0) exo.duration else Long.MAX_VALUE
-        val target = (exo.currentPosition + deltaMs).coerceIn(0L, max)
-        exo.seekTo(target)
+        val cur = vlcPlayer.time.coerceAtLeast(0)
+        val max = vlcPlayer.length.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = (cur + deltaMs).coerceIn(0L, max)
+        runCatching { vlcPlayer.time = target }
         val label = if (deltaMs < 0) "-10 seconds" else "+10 seconds"
         resumeAt = target
         seekHint = label
-        vm.updatePlaybackPosition(target, if (exo.duration > 0) exo.duration else 0L)
+        vm.updatePlaybackPosition(target, vlcPlayer.length.takeIf { it > 0 } ?: 0L)
         scope.launch {
             delay(850)
             if (seekHint == label) seekHint = null
@@ -349,7 +371,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
             }
             else -> {
                 add(HudAction(if (isPlaying) "Pause" else "Play", if (isPlaying) null else Icons.Filled.PlayArrow, primary = true) {
-                    exo.playWhenReady = !exo.playWhenReady
+                    if (vlcPlayer.isPlaying) vlcPlayer.pause() else vlcPlayer.play()
                 })
                 add(HudAction("-10s") { seekBy(-10_000L) })
                 add(HudAction("+10s") { seekBy(10_000L) })
@@ -387,11 +409,11 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                     return@onPreviewKeyEvent true
                 }
                 if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || native == android.view.KeyEvent.KEYCODE_HEADSETHOOK) {
-                    if (normal) exo.playWhenReady = !exo.playWhenReady
+                    if (normal) { if (vlcPlayer.isPlaying) vlcPlayer.pause() else vlcPlayer.play() }
                     return@onPreviewKeyEvent true
                 }
-                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY) { if (normal) exo.playWhenReady = true; return@onPreviewKeyEvent true }
-                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE) { if (normal) exo.playWhenReady = false; return@onPreviewKeyEvent true }
+                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PLAY) { if (normal) vlcPlayer.play(); return@onPreviewKeyEvent true }
+                if (native == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE) { if (normal) vlcPlayer.pause(); return@onPreviewKeyEvent true }
 
                 val center = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
                 when {
@@ -428,15 +450,15 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    player = exo
-                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    isFocusable = false
-                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                VLCVideoLayout(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    videoLayout.value = this
                 }
             },
-            update = { it.player = exo },
+            update = { layout ->
+                videoLayout.value = layout
+                runCatching { vlcPlayer.attachViews(layout, null, false, false) }
+            },
         )
 
         if (!isTv) {

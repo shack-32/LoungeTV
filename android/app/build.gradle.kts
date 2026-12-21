@@ -7,7 +7,7 @@ plugins {
 }
 
 val serverUrl = (project.findProperty("lounge.serverUrl") as String?) ?: ""
-val appVersionName = "0.2.4"
+val appVersionName = "0.2.5"
 
 android {
     namespace = "com.loungetv.app"
@@ -17,7 +17,7 @@ android {
         applicationId = "com.loungetv.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
+        versionCode = 7
         versionName = appVersionName
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$serverUrl\"")
     }
@@ -39,6 +39,16 @@ android {
         compose = true
         buildConfig = true
     }
+    // One APK per ABI: libVLC native libraries are large, and TVs with small
+    // storage cannot fit the universal APK.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = false
+        }
+    }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/DEPENDENCIES")
     }
@@ -57,7 +67,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-svg:2.7.0")
-    implementation("androidx.media3:media3-exoplayer:1.6.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
-    implementation("androidx.media3:media3-ui:1.6.1")
+    // libVLC (FFmpeg-based) decodes MP2 / AC3 / E-AC3 audio in software on
+    // every device. ExoPlayer alone relies on hardware decoders that many
+    // TVs/phones lack for those codecs, resulting in silent audio.
+    implementation("org.videolan.android:libvlc-all:3.6.4")
 }
