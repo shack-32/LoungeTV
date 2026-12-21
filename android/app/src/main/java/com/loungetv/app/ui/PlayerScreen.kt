@@ -117,7 +117,7 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     // every device. ExoPlayer alone relies on hardware audio decoders that
     // many TVs/phones lack for those codecs, which plays silent audio.
     val libVlc = remember(context) {
-        LibVLC(context, mutableListOf("--network-caching=1500", "--no-stats"))
+        LibVLC(context, mutableListOf("--network-caching=4000", "--no-stats"))
     }
     val vlcPlayer = remember(libVlc) { MediaPlayer(libVlc) }
     val videoLayout = remember { mutableStateOf<VLCVideoLayout?>(null) }
@@ -239,7 +239,8 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         runCatching { vlcPlayer.stop() }
         videoLayout.value?.let { layout -> runCatching { vlcPlayer.attachViews(layout, null, false, false) } }
         val media = Media(libVlc, Uri.parse(info.url))
-        media.addOption(":network-caching=1500")
+        media.addOption(":network-caching=4000")
+        media.addOption(":http-reconnect=1")
         headers.forEach { (key, value) ->
             if (value.isBlank()) return@forEach
             when {
