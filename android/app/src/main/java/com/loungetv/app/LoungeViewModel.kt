@@ -108,6 +108,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
     private var lastDurationMs = 0L
     private var lastRefreshAt = 0L
     private var autoStartAttempted = false
+    private var liveEndStreak = 0
     private var periodicJob: Job? = null
     private var detailRequestId = 0L
 
@@ -772,6 +773,18 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onPlaybackEnded() {
         val p = player ?: return
+        if (p.media.kind == "live") {
+            // Live streams drop/end transiently (CDN playlist churn, server
+            // restarts). Auto-retry a couple of times instead of dead-ending
+            // on the "Stream ended" card; zap or Back still works anytime.
+            if (liveEndStreak < 2) {
+                liveEndStreak++
+                replayCurrent()
+                return
+            }
+            player = p.copy(ended = true)
+            return
+        }
         if (p.media.kind == "series" && p.episodeIndex >= 0 && p.episodeIndex + 1 < p.episodeQueue.size) {
             val next = p.episodeQueue[p.episodeIndex + 1]
             startPlayback(
@@ -790,6 +803,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         // before the first wraps to the last.
         val next = (p.liveIndex + delta).mod(p.liveQueue.size)
         if (next == p.liveIndex) return
+        liveEndStreak = 0
         startPlayback(p.liveQueue[next], liveQueue = p.liveQueue, liveIndex = next, previousLiveIndex = p.liveIndex, liveCollectionId = p.liveCollectionId)
     }
 
@@ -797,6 +811,7 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         val p = player ?: return
         val prev = p.previousLiveIndex ?: return
         if (p.media.kind != "live" || prev !in p.liveQueue.indices || prev == p.liveIndex) return
+        liveEndStreak = 0
         startPlayback(p.liveQueue[prev], liveQueue = p.liveQueue, liveIndex = prev, previousLiveIndex = p.liveIndex, liveCollectionId = p.liveCollectionId)
     }
 
@@ -804,6 +819,8 @@ class LoungeViewModel(app: Application) : AndroidViewModel(app) {
         if (player == null) return
         if (positionMs >= 0) lastPositionMs = positionMs
         if (durationMs > 0) lastDurationMs = durationMs
+        // Playback genuinely progressing again: reset the live-end retry budget.
+        if (positionMs > 10_000) liveEndStreak = 0
     }
 
     fun reportProgress(positionMs: Long, durationMs: Long) {

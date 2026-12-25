@@ -112,6 +112,14 @@ private fun HudActionButton(action: HudAction, selected: Boolean, isTv: Boolean)
  * each time — very slow on low-end TVs and a crash risk when raced with
  * playback teardown. MediaPlayer instances are still created per screen.
  */
+private fun fmtClock(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
 private object VlcLibHolder {
     @Volatile
     private var lib: LibVLC? = null
@@ -152,6 +160,9 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
     var lastAdvancePos by remember { mutableStateOf(-1L) }
     var lastAdvanceAt by remember { mutableStateOf(0L) }
     var disposed by remember { mutableStateOf(false) }
+    var playProgress by remember { mutableStateOf(0f) }
+    var playPosMs by remember { mutableStateOf(0L) }
+    var playDurMs by remember { mutableStateOf(0L) }
 
     val media = p.media
     val isLive = media.kind == "live"
@@ -261,8 +272,21 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
         pendingStartAt = startAt
         lastAdvancePos = -1L
         lastAdvanceAt = 0L
+        playProgress = 0f
+        playPosMs = 0L
+        playDurMs = 0L
         try {
-            val media = Media(libVlc, Uri.parse(info.url))
+            // Downgrade https -> http for playback: libVLC 3.x's bundled
+            // GnuTLS/Nettle stack intermittently SIGSEGVs (nettle_memxor3)
+            // on HTTPS streams (seen on Zee/B4U/movies via voiceinside.site),
+            // killing the app. These panels serve the identical stream over
+            // plain HTTP (same 302 chain, 200 playlist), avoiding TLS entirely.
+            val playUrl = if (info.url.startsWith("https://", ignoreCase = true)) {
+                "http://" + info.url.substring(8)
+            } else {
+                info.url
+            }
+            val media = Media(libVlc, Uri.parse(playUrl))
             media.addOption(":network-caching=2000")
             media.addOption(":http-reconnect=1")
             headers.forEach { (key, value) ->
@@ -311,6 +335,11 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 val dur = runCatching { vlcPlayer.length }.getOrDefault(0L).takeIf { it > 0 } ?: 0L
                 resumeAt = pos
                 vm.updatePlaybackPosition(pos, dur)
+                if (!isLive) {
+                    playPosMs = pos
+                    playDurMs = dur
+                    playProgress = if (dur > 0) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                }
                 // Position-based stall detection: healthy playback advances
                 // the position every tick; a frozen position while the player
                 // claims to be playing for 20s means a real stall.
@@ -432,8 +461,11 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
 
     val subtitle = when {
         isLive && p.liveQueue.isNotEmpty() && p.liveIndex >= 0 -> "Live TV · channel ${p.liveIndex + 1} of ${p.liveQueue.size}"
-        p.episodeLabel.isNotBlank() -> p.episodeLabel
-        else -> listOf(kindLabel(media.kind), media.year).filter { it.isNotBlank() }.joinToString(" · ")
+        p.episodeLabel.isNotBlank() -> if (!isLive && playDurMs > 0) "${p.episodeLabel} · ${fmtClock(playPosMs)} / ${fmtClock(playDurMs)}" else p.episodeLabel
+        else -> {
+            val base = listOf(kindLabel(media.kind), media.year).filter { it.isNotBlank() }.joinToString(" · ")
+            if (!isLive && playDurMs > 0) (if (base.isNotBlank()) "$base · " else "") + "${fmtClock(playPosMs)} / ${fmtClock(playDurMs)}" else base
+        }
     }
 
     Box(
@@ -445,9 +477,9 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 if (hudVisible) hudActivity = System.currentTimeMillis()
                 val native = event.nativeKeyEvent.keyCode
                 val normal = p.error == null && !p.ended && session != null && !loading
-                // Zapping works even while the previous channel is still
-                // loading — the banner shows the new channel immediately.
-                val canZap = p.error == null && !p.ended && isLive && !hudVisible
+                // Zapping works in every state for live TV — while loading,
+                // while the HUD is up, and away from error/ended cards.
+                val canZap = isLive && p.liveQueue.isNotEmpty() && p.liveIndex >= 0
 
                 // Dedicated remote/media keys first.
                 if (native == android.view.KeyEvent.KEYCODE_CHANNEL_UP || native == android.view.KeyEvent.KEYCODE_CHANNEL_DOWN) {
@@ -506,6 +538,15 @@ fun PlayerScreen(vm: LoungeViewModel, isTv: Boolean) {
                 }
             },
         )
+
+        // Slim always-visible progress bar for movies/series (position based).
+        if (!isLive && playDurMs > 0) {
+            Box(
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.25f)),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth(playProgress).fillMaxHeight().background(LoungeColors.Ember))
+            }
+        }
 
         if (!isTv) {
             Box(

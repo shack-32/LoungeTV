@@ -7,7 +7,7 @@ plugins {
 }
 
 val serverUrl = (project.findProperty("lounge.serverUrl") as String?) ?: ""
-val appVersionName = "0.2.8"
+val appVersionName = "0.2.11"
 
 android {
     namespace = "com.loungetv.app"
@@ -17,7 +17,7 @@ android {
         applicationId = "com.loungetv.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
+        versionCode = 13
         versionName = appVersionName
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$serverUrl\"")
     }
@@ -70,5 +70,5 @@ dependencies {
     // libVLC (FFmpeg-based) decodes MP2 / AC3 / E-AC3 audio in software on
     // every device. ExoPlayer alone relies on hardware decoders that many
     // TVs/phones lack for those codecs, resulting in silent audio.
-    implementation("org.videolan.android:libvlc-all:3.6.4")
+    implementation("org.videolan.android:libvlc-all:3.7.8")
 }
